@@ -20,12 +20,11 @@
       "Hotels, die ich nicht mag": "Hotels I dislike",
       "Jedes Hotel wurde schon bewertet.": "Every hotel has already been rated.",
       "Lege zuerst Hotels an — nur dann können Leute ihre Präferenzen dazu abgeben.": "Add hotels first — only then can people submit their preferences for them.",
-      "Name eintragen und Lieblings- und Nicht-Lieblingshotels wählen": "Enter name and select favorite and non-favorite hotels",
       "Neueste Hotelpräferenzen": "Latest hotel preferences",
       "Neueste von {0}": "Latest from {0}",
       "Nicht gemocht": "Disliked",
       "Noch keine Abgaben": "No submissions yet",
-      "Noch keine Präferenz abgegeben — sobald jemand mitmacht, siehst du es hier.": "No preferences submitted yet — as soon as someone participates, you'll see it here.",
+      "Noch keine Präferenz abgegeben — sobald jemand mitmacht, siehst du es hier.": "No preferences submitted yet — as soon as someone joins in, you'll see it here.",
       "Noch keine Präferenzen abgegeben.": "No preferences submitted yet.",
       "Noch ohne Stimme": "No votes yet",
       "Ohne Namen": "Unnamed",
@@ -36,14 +35,14 @@
       "Trag deinen Vor- und Nachnamen ein.": "Enter your first and last name.",
       "Wähle alle Hotels aus, die dir gefallen.": "Select all hotels you like.",
       "Wähle alle Hotels aus, die dir nicht gefallen.": "Select all hotels you dislike.",
-      "Zuletzt hat {0} abgestimmt — am beliebtesten ist {1}.": "{0} voted most recently — the most popular is {1}.",
+      "Zuletzt hat {0} abgestimmt — am beliebtesten ist {1}.": "{0} voted most recently — most popular is {1}.",
       "Zuletzt hat {0} abgestimmt.": "{0} voted most recently.",
       "Zum Dashboard": "To dashboard",
       "{0} mag ich": "{0} liked",
       "{0} mag ich nicht": "{0} disliked",
       "{0} mögen": "{0} like",
       "{0} mögen nicht": "{0} dislike",
-      "{0} noch ohne Stimme": "{0} without votes yet"
+      "{0} noch ohne Stimme": "{0} without votes"
     }
   },
   "v": 1

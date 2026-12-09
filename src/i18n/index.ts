@@ -1847,7 +1847,7 @@ export const LABELS: Record<CoreLocale, LabelBundle> = {
           "vorname": "First Name",
           "nachname": "Last Name",
           "hotels_gemocht": "Hotels I Like",
-          "hotels_nicht_gemocht": "Hotels I Dislike"
+          "hotels_nicht_gemocht": "Hotels I Don't Like"
         },
         "lookups": {}
       }

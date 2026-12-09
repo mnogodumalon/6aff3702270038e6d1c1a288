@@ -36,7 +36,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { tx } from '@/i18n';
 import { clearJourneyDraft, sentStorageKey } from './draft';
 import { takenIdsFrom, type OccupancyRange } from './occupancy';
-import { fieldRef, fieldText, refersTo } from './fields';
+import { fieldRef, fieldText } from './fields';
 import { newRecordKey } from './ownSubmissions';
 import { isIncompleteList, type JourneyPort, type JourneyRecord, type ReadPort } from './port';
 import { readSent, refuseIncomplete, UNCERTAIN_TEXT, writeSent, type EntrySent } from './publicSend';
@@ -61,9 +61,7 @@ export interface EntrySpec {
   /** `stock`: custom-block spec, step 1 — the values a page setting allows (the hall's rows): a choice, never typed */
   fields: Array<{ key: string; required: boolean; when?: EntryWhen; pick?: { entity: string; title: string | null }; stock?: string[];
     /** V2 on 0.0.673: the date's window from now (the plan's custom check with `earliest`/`latest`) */
-    window?: { earliestHours?: number; latestDays?: number };
-    /** a `unique` the page holds before the send: the same value together with `with` is taken unless its status frees it */
-    taken?: { with: string[]; statusField?: string; free?: string[] } }>;
+    window?: { earliestHours?: number; latestDays?: number } }>;
   /** → the record the link names; `preset`: the record's door fills it in (never sent) */
   linkRef: { field: string; preset: boolean } | null;
   /** → the record the page shows (the subject) */
@@ -388,19 +386,6 @@ function newestFirst(a: JourneyRecord, b: JourneyRecord): number {
 }
 
 const NO_STEPS: string[][] = [];
-// one value as the list and the form both say it: a reference by its id, a time to the minute, a lookup by its key
-function norm(v: unknown): string {
-  if (v && typeof v === 'object' && !Array.isArray(v)) return norm((v as { key?: unknown; url?: unknown }).key ?? (v as { url?: unknown }).url ?? '');
-  const t = String(v ?? '').trim();
-  const id = /([0-9a-f]{24})\/?$/.exec(t);
-  if (id) return id[1];
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t)) return t.slice(0, 16);
-  return t.toLowerCase();
-}
-function sameValue(a: unknown, b: unknown): boolean {
-  return norm(a) === norm(b);
-}
-
 const NO_KEYS: string[] = [];
 const NO_ROWS: JourneyRecord[] = [];
 // before the page's door exists: nothing to read
@@ -597,7 +582,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
       const rows = f.pick ? pickRecords[f.pick.entity] : undefined;
       if (!dep || typeof chosen !== 'string' || !chosen || !rows) continue;
       const rec = rows.find(r => r.id === chosen);
-      if (!rec || !refersTo(rec, dep.via, parentOf(dep.on)?.id ?? null)) (form.set as unknown as (k: string, v: unknown) => void)(f.key, null);
+      if (!rec || fieldRef(rec, dep.via) !== (parentOf(dep.on)?.id ?? null)) (form.set as unknown as (k: string, v: unknown) => void)(f.key, null);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [depSig, pickRecords]);
@@ -609,7 +594,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
     const loaded = pickRecords[pk.entity];
     const dep = narrowOf(key);
     const parent = dep ? parentOf(dep.on) : null;
-    const rows = (loaded ?? []).filter(r => !dep || (parent !== null && refersTo(r, dep.via, parent.id)));
+    const rows = (loaded ?? []).filter(r => !dep || (parent !== null && fieldRef(r, dep.via) === parent.id));
     const options = rows.map(r => ({ key: r.id, label: (pk.title ? fieldText(r, pk.title) : '') || '—' }));
     const rec = form.record(key);
     const note = !loaded ? tx('Wird geladen …')
@@ -750,31 +735,6 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
           return tx('„{unit}“ ist inzwischen vergeben. Bitte wähle etwas anderes.').replace('{unit}', unitText(hit.values as Record<string, unknown>));
         }
       }
-      if (port) {
-        // V2 on 0.0.675: a value someone already has (the same time with the same teacher) is refused BEFORE the
-        // send — the guard tool removed the later booking only after „Danke, gebucht“
-        const sent = form.payload() as Record<string, unknown>;
-        for (const f of spec.fields) {
-          const t = f.taken;
-          const mine = sent[f.key];
-          if (!t || mine == null || mine === '') continue;
-          const want = (k: string): unknown => (k === spec.shownRef && shown ? shown.id : sent[k]);
-          const rows = await port.list(E, { fields: [f.key, ...t.with, ...(t.statusField ? [t.statusField] : [])] as never });
-          const hit = rows.some(r => {
-            const v = (r.fields as Record<string, unknown>);
-            if (t.statusField && t.free?.length) {
-              const st = v[t.statusField];
-              const key = st && typeof st === 'object' ? String((st as { key?: unknown }).key ?? '') : String(st ?? '');
-              if (t.free.includes(key)) return false;
-            }
-            return sameValue(v[f.key], mine) && t.with.every(k => sameValue(v[k], want(k)));
-          });
-          if (hit) {
-            // said where the send was pressed (the review's error), like a slot taken meanwhile — „Ändern“ leads back
-            return tx('„{label}“ ist schon vergeben. Bitte wähle etwas anderes.').replace('{label}', form.titleOf(f.key));
-          }
-        }
-      }
       for (const f of spec.fields) {
         // a dependent choice must still belong to the other choice when it is sent — read it again, never the page's copy
         const dep = narrowOf(f.key);
@@ -783,7 +743,7 @@ export function usePublicEntry({ port, spec, linkedId, draftKey, steps: stepsIn 
         const want = dep.on === 'subject' ? shown?.id ?? null : (form.payload() as Record<string, unknown>)[dep.on] ?? null;
         const rows = await port.list(f.pick.entity as EntityKey, { fields: [dep.via] });
         const rec = rows.find(r => r.id === chosen);
-        if (!rec || !refersTo(rec, dep.via, typeof want === 'string' ? want : null)) {
+        if (!rec || fieldRef(rec, dep.via) !== want) {
           (form.set as unknown as (k: string, v: unknown) => void)(f.key, null);
           return tx('„{label}“ passt nicht mehr zur übrigen Auswahl. Bitte wähle neu.').replace('{label}', form.titleOf(f.key));
         }

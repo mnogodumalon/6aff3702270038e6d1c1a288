@@ -487,20 +487,8 @@ export function IntentWizardShell({
     if (!first) return;
     const urlStep = parseInt(searchParams.get('step') ?? '', 10);
     if (urlStep >= 1 && urlStep <= steps.length && urlStep !== currentStep) {
-      // the same hole rule as the draft: ?step= is a place, not an answer — a ?step=4 left in the URL
-      // by a page that was sent („another“ opens the empty form again) landed on an empty review (V2)
-      // an EMPTY form never starts beyond its first step (nothing was answered that a later step could build on)
-      const anyFilled = (formsRef.current ?? []).some(f => f.keys.some(k => !isUnfilled(f.entity, k, f.values[k])));
-      let target = anyFilled ? urlStep : 1;
-      formsRef.current?.forEach(f => {
-        for (const key of f.keys) {
-          const s = f.stepOf(key);
-          if (s !== undefined && s < target && f.required(key) && isUnfilled(f.entity, key, f.values[key])) target = s;
-        }
-      });
-      if (target === currentStep) return;
       setStarted(true);
-      onStepChange(target);
+      onStepChange(urlStep);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);

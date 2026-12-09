@@ -9,7 +9,7 @@
       "controls": {
         "hotel_name": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/hotel_name",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/hotel_name",
           "identifier": "hotel_name",
           "label": "Name des Hotels",
           "type": "string",
@@ -27,7 +27,7 @@
         },
         "strasse": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/strasse",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/strasse",
           "identifier": "strasse",
           "label": "Straße",
           "type": "string",
@@ -45,7 +45,7 @@
         },
         "hausnummer": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/hausnummer",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/hausnummer",
           "identifier": "hausnummer",
           "label": "Hausnummer",
           "type": "string",
@@ -63,7 +63,7 @@
         },
         "postleitzahl": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/postleitzahl",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/postleitzahl",
           "identifier": "postleitzahl",
           "label": "Postleitzahl",
           "type": "string",
@@ -81,7 +81,7 @@
         },
         "ort": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/ort",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/controls/ort",
           "identifier": "ort",
           "label": "Ort",
           "type": "string",
@@ -106,7 +106,7 @@
       "controls": {
         "vorname": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/vorname",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/vorname",
           "identifier": "vorname",
           "label": "Vorname",
           "type": "string",
@@ -124,7 +124,7 @@
         },
         "nachname": {
           "kind": "textcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/nachname",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/nachname",
           "identifier": "nachname",
           "label": "Nachname",
           "type": "string",
@@ -142,13 +142,13 @@
         },
         "hotels_gemocht": {
           "kind": "multipleapplookupselectcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/hotels_gemocht",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/hotels_gemocht",
           "identifier": "hotels_gemocht",
           "label": "Hotels, die ich mag",
           "type": "multipleapplookup",
           "subtype": "select",
           "fulltype": "multipleapplookup/select",
-          "description": "Arbitrary number of referenced LivingApp records from the target lookup app 'Hotels' with the id `6aff36f578dc5a72a6d8442c`.\n\nThe field value will be a list of valid record URLs in the form `https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`.\n\nWhen writing, either pass record URLs through exactly as this API returned them, or send the portable relative form `/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`. Other equivalent record-URL forms are accepted as well.\n\nDisplayed as a multi-select field in HTML pages.",
+          "description": "Arbitrary number of referenced LivingApp records from the target lookup app 'Hotels' with the id `6aff36f578dc5a72a6d8442c`.\n\nThe field value will be a list of valid record URLs in the form `https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`.\n\nWhen writing, either pass record URLs through exactly as this API returned them, or send the portable relative form `/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`. Other equivalent record-URL forms are accepted as well.\n\nDisplayed as a multi-select field in HTML pages.",
           "required": false,
           "in_list": true,
           "in_mobile_list": false,
@@ -157,18 +157,18 @@
           "in_fulltext_search": true,
           "in_expert_search": true,
           "translations": null,
-          "lookup_app": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c",
+          "lookup_app": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c",
           "on_delete": null
         },
         "hotels_nicht_gemocht": {
           "kind": "multipleapplookupselectcontrol",
-          "url": "https://test.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/hotels_nicht_gemocht",
+          "url": "https://my.living-apps.de/rest/v1/apps/6aff36f971df7c95b3cc88ac/controls/hotels_nicht_gemocht",
           "identifier": "hotels_nicht_gemocht",
           "label": "Hotels, die ich nicht mag",
           "type": "multipleapplookup",
           "subtype": "select",
           "fulltype": "multipleapplookup/select",
-          "description": "Arbitrary number of referenced LivingApp records from the target lookup app 'Hotels' with the id `6aff36f578dc5a72a6d8442c`.\n\nThe field value will be a list of valid record URLs in the form `https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`.\n\nWhen writing, either pass record URLs through exactly as this API returned them, or send the portable relative form `/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`. Other equivalent record-URL forms are accepted as well.\n\nDisplayed as a multi-select field in HTML pages.",
+          "description": "Arbitrary number of referenced LivingApp records from the target lookup app 'Hotels' with the id `6aff36f578dc5a72a6d8442c`.\n\nThe field value will be a list of valid record URLs in the form `https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`.\n\nWhen writing, either pass record URLs through exactly as this API returned them, or send the portable relative form `/apps/6aff36f578dc5a72a6d8442c/records/<record-id>`. Other equivalent record-URL forms are accepted as well.\n\nDisplayed as a multi-select field in HTML pages.",
           "required": false,
           "in_list": true,
           "in_mobile_list": false,
@@ -177,7 +177,7 @@
           "in_fulltext_search": true,
           "in_expert_search": true,
           "translations": null,
-          "lookup_app": "https://test.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c",
+          "lookup_app": "https://my.living-apps.de/rest/v1/apps/6aff36f578dc5a72a6d8442c",
           "on_delete": null
         }
       }
