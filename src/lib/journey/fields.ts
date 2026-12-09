@@ -101,6 +101,17 @@ export function fieldRef(r: JourneyRecord, key: string): string | null {
   return m ? m[1] : null;
 }
 
+/** Whether a reference — one (applookup) or several (multipleapplookup) — names the record `id`;
+ *  with `id` null: whether it names none. A teacher of several instruments belongs to each (V2 on 0.0.675). */
+export function refersTo(r: JourneyRecord, key: string, id: string | null): boolean {
+  const v = raw(r, key);
+  const ids = (Array.isArray(v) ? v : [v]).flatMap(x => {
+    const m = typeof x === 'string' && x ? HEX_ID_RE.exec(x.trim()) : null;
+    return m ? [m[1]] : [];
+  });
+  return id === null ? ids.length === 0 : ids.includes(id);
+}
+
 /**
  * The record a pointer of ANOTHER record names RIGHT NOW — read fresh, never the
  * value the page loaded minutes ago (EF-14, A11: a feedback went to an interaction

@@ -93,6 +93,9 @@ const CERTAIN = [
   /^step \S+ asks for .+ and shows no input for it$/,
   // a view over the generated hook whose send stops without a word (V2 on 0.0.671)
   /^the send stops silently/,
+  /^„another“ opens the empty form on/,
+  // proof in the build (Denys 09.12.2026): a rule the page claims to hold, fed a violating input, let it through
+  /^the rule .+ is not held/,
   // an entry view drawn as one form over its stepped hook (Denys 08.12.2026: exactly like flows)
   /^draws the entry as one form where its hook has steps/,
 ];
@@ -2071,6 +2074,50 @@ function storageOf(dom) {
   return out;
 }
 
+// the entry spec of a hook-drawn page (the plan's `entry`), else null
+function entryOf(page) {
+  const pg = ((planData && planData.public_pages) || []).find(p => p && p.slug === page.slug);
+  return pg && pg.entry && hookDrawn(page) ? pg.entry : null;
+}
+
+// a value as list and form both say it: a reference by its id, a time to the minute, a lookup by its key
+function proofNorm(v) {
+  if (Array.isArray(v)) return v.map(proofNorm);
+  if (v && typeof v === 'object') return proofNorm(v.key ?? v.url ?? '');
+  const t = String(v ?? '').trim();
+  const id = /([0-9a-f]{24})\/?$/.exec(t);
+  return id ? id[1] : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t) ? t.slice(0, 16) : t.toLowerCase();
+}
+const proofHas = (v, want) => [].concat(proofNorm(v)).includes(proofNorm(want));
+
+// proof in the build: what was sent keeps the page's narrowing rules — the shown record holds the visitor's
+// answers (`subject.answers`), a choice narrowed by another belongs to it (`source.narrow`)
+function proveRelations(ent, log, pageReport, fail) {
+  if (!ent) return;
+  const made = log.created.find(c => entityByAppId(c.app_id) === ent.entity);
+  if (!made) return;
+  const sent = made.fields || {};
+  const fieldsOf = (entity, v) => { const id = proofNorm(v); const r = id && recordsFor(entity)[id]; return r ? r.fields || {} : null; };
+  const S = ent.subject;
+  for (const a of (S && S.answers) || []) {
+    const rec = ent.shownRef ? fieldsOf(S.entity, sent[ent.shownRef]) : null;
+    if (!rec) continue;
+    const held = proofHas(rec[a.field], sent[a.answer]);
+    (pageReport.proofs ??= []).push({ rule: `answer:${a.field}=${a.answer}`, held });
+    if (!held) { fail(`the rule „${S.entity} by the answer ${a.answer}“ is not held: the sent record does not match the answer`); pageReport.result = 'rule-not-held'; return; }
+  }
+  for (const c of ent.choices || []) {
+    const n = c && c.source && c.source.narrow;
+    if (!n || !c.on || c.on.part !== 'main' || sent[c.on.field] == null || sent[c.on.field] === '') continue;
+    const rec = fieldsOf(c.source.entity, sent[c.on.field]);
+    const parent = n.on === 'subject' ? sent[ent.shownRef] : sent[n.on];
+    if (!rec || parent == null) continue;
+    const held = proofHas(rec[n.via], parent);
+    (pageReport.proofs ??= []).push({ rule: `narrow:${c.on.field}`, held });
+    if (!held) { fail(`the rule „${c.on.field} belongs to ${n.on}“ is not held: the sent ${c.on.field} belongs to another`); pageReport.result = 'rule-not-held'; return; }
+  }
+}
+
 async function entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, storage) {
   const pg = ((planData && planData.public_pages) || []).find(p => p && p.slug === page.slug);
   const entry = pg && pg.entry && hookDrawn(page) ? pg.entry : null;
@@ -2509,7 +2556,34 @@ async function smokePage(page) {
             pageReport.result = 'form-still-open';
             return pageReport;
           }
-          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, storageOf(dom))) return pageReport;
+          const sentStorage = storageOf(dom);     // the sent state as a reload finds it — before „another“ forgets it
+          // „another“ opens the EMPTY form at its first step — V2 on 0.0.675 landed on an empty „Prüfen“ (the shell
+          // read the ?step= the send left in the URL), whose send could only list what was missing
+          const again = Array.from(doc.querySelectorAll('[data-journey-again]')).find(visible);
+          if (again) {
+            click(again);
+            await settle(doc, fetchImpl);
+            const at = currentStep(doc);
+            const review = doc.querySelector('[data-journey-summary]');
+            pageReport.steps.push({ step: 'again', at, review: Boolean(review), text: text(doc.body).slice(0, 160) });
+            if (review || (typeof at === 'number' && at > 1)) {
+              fail(`„another“ opens the empty form on ${review ? 'the review' : `step ${at}`} instead of its first step — the visitor faces an empty „Prüfen“; the step the last send ended on must not survive it`);
+              pageReport.result = 'again-not-fresh';
+              return pageReport;
+            }
+          }
+          const ent = entryOf(page);
+          proveRelations(ent, log, pageReport, fail);
+          if (pageReport.result === 'rule-not-held') return pageReport;
+          // proof in the build: the record just sent now TAKES its value — the same input sent again must be
+          // refused. Walked on THIS document before the reload walk (which tears the document's globals down).
+          const taken = ((ent && ent.fields) || []).filter(f => f.taken).map(f => f.key);
+          if (again && taken.length) {
+            pageReport.proving = { rule: `taken:${taken.join('+')}`, created: log.created.length, storage: sentStorage };
+            lastStep = -1; stuckRounds = 0; enteringStep = 1;
+            continue;
+          }
+          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, sentStorage)) return pageReport;
         }
         await editOwnWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
         await doorWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
@@ -2542,6 +2616,22 @@ async function smokePage(page) {
         enteringStep = 'success';
         click(confirm);
         await settle(doc, fetchImpl, CONFIRM_MS);
+        if (pageReport.proving) {
+          const p = pageReport.proving;
+          delete pageReport.proving;
+          const held = log.created.length === p.created && !doc.querySelector('[data-journey-success]');
+          (pageReport.proofs ??= []).push({ rule: p.rule, input: 'the same input again', held, said: alertsIn(doc).join(' / ').slice(0, 200) });
+          if (!held) {
+            fail(`the rule „${p.rule.slice(6)} once“ is not held: the same input was sent a second time`);
+            pageReport.result = 'rule-not-held';
+            return pageReport;
+          }
+          pageReport.result = 'success';
+          if (!await entryReloadWalk(page, log, pageReport, bundle, linkQuery, fetchImpl, fail, p.storage)) return pageReport;
+          await editOwnWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+          await doorWalk(page, cfg, log, pageReport, bundle, linkQuery, fetchImpl, fail);
+          return pageReport;
+        }
         if (doc.querySelector('[data-journey-success]')) continue;
         // what the page says after a refused confirm (what is saved, what is not) belongs to the report
         pageReport.steps.push({ step: 'confirm', text: text(doc.body).slice(0, 400) });
@@ -2643,6 +2733,33 @@ async function smokePage(page) {
         warn(`step ${step} "${label}": "Weiter" stays disabled after example input (${actions.join(', ') || 'nothing to fill'})`);
         pageReport.result = 'blocked';
         return pageReport;
+      }
+      // proof in the build: a date window the page holds (`window`) refuses a date outside it on this step
+      {
+        const ent = entryOf(page);
+        for (const f of (ent && ent.fields) || []) {
+          const w = f.window;
+          if (!w || (pageReport.proofs || []).some(x => x.rule === `window:${f.key}`)) continue;
+          const el = Array.from(region.querySelectorAll('input[type="date"], input[type="datetime-local"]')).filter(visible)
+            .find(i => [i.id, i.getAttribute('name')].some(n => n && (n === f.key || n.endsWith(`-${f.key}`))));
+          if (!el || !el.value) continue;
+          const orig = el.value;
+          const day = w.earliestHours != null ? isoDate(-1) : isoDate((w.latestDays || 0) + 30);
+          setNativeValue(el, el.type === 'date' ? day : `${day}T10:30`);
+          await settle(doc, fetchImpl);
+          const before = log.created.length;
+          click(next);
+          await settle(doc, fetchImpl);
+          const refused = currentStep(doc) === step && !doc.querySelector('[data-journey-summary], [data-journey-success]') && log.created.length === before;
+          (pageReport.proofs ??= []).push({ rule: `window:${f.key}`, input: el.value, held: refused });
+          if (!refused) {
+            fail(`the rule „${f.key} within its window“ is not held: ${el.value} was taken on step ${step}`);
+            pageReport.result = 'rule-not-held';
+            return pageReport;
+          }
+          setNativeValue(el, orig);
+          await settle(doc, fetchImpl);
+        }
       }
       // EF-32 in steps (0.0.675: every entry page has steps): the consent probe runs on the step that shows the box —
       // „Weiter“ without the tick; a step that lets it pass takes the walk on unticked, and the send must carry no e-mail
