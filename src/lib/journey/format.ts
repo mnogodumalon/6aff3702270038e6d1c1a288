@@ -32,6 +32,12 @@ export function formatFieldValue(
     // never the data URL (megabytes) — the file's name
     case 'file':
       return uploadDisplayName(value);
+    // a point reads as its place, never as [object Object]
+    case 'geo': {
+      const g = value as { lat?: unknown; long?: unknown; info?: unknown };
+      if (typeof g?.info === 'string' && g.info.trim()) return g.info;
+      return typeof g?.lat === 'number' && typeof g?.long === 'number' ? `${g.lat.toFixed(5)}, ${g.long.toFixed(5)}` : String(value);
+    }
     case 'date':
       return formatDate(String(value));
     case 'datetime':

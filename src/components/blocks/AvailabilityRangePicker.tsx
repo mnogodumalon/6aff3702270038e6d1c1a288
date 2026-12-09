@@ -64,6 +64,9 @@ export function rangeIsFree(fromIso: string, toIso: string, blocked: Availabilit
 
 interface AvailabilityRangePickerProps {
   blocked: AvailabilityRange[];
+  /** Ranges that are FULL but still choosable (a waiting list takes the stay): drawn marked, never refused —
+   *  a stay across one of them says so under the grid. */
+  full?: AvailabilityRange[];
   value: DateRangeValue;
   onChange: (range: DateRangeValue) => void;
   /** Shortest allowed stay in nights (default 1). */
@@ -81,10 +84,13 @@ interface AvailabilityRangePickerProps {
   unit?: 'nights' | 'days';
   /** Any of the picker's own words, when the unit defaults do not fit. */
   texts?: Partial<{ pickStart: string; pickEnd: string; minHint: string }>;
+  /** The form's id for the pair (`form.range(…)` passes it): an error summary's link lands here. */
+  id?: string;
 }
 
 export function AvailabilityRangePicker({
   blocked,
+  full = [],
   value,
   onChange,
   minNights = 1,
@@ -93,6 +99,7 @@ export function AvailabilityRangePicker({
   legend = true,
   unit = 'nights',
   texts,
+  id,
 }: AvailabilityRangePickerProps) {
   const words = {
     pickStart: texts?.pickStart ?? (unit === 'days' ? t('arp_pick_start') : t('arp_pick_arrival')),
@@ -105,6 +112,8 @@ export function AvailabilityRangePicker({
     startOfMonth(value.from ? parseISO(value.from) : new Date()),
   );
   const [hint, setHint] = useState<string | null>(null);
+  // a chosen stay that touches a full night goes onto the waiting list — said, never refused
+  const waiting = Boolean(full.length && value.from && value.to && !rangeIsFree(value.from, value.to, full));
 
   const selectingDeparture = Boolean(value.from && !value.to);
   const nights = value.from && value.to
@@ -144,7 +153,7 @@ export function AvailabilityRangePicker({
     // Two 7×40px months need ~610px; inside the public page's 640px card the
     // second month was clipped by the card's overflow (live: "one month").
     // Below @2xl (672px) one month renders and the arrows page through.
-    <div className="@container space-y-3" data-journey-range="">
+    <div className="@container space-y-3 outline-none" data-journey-range="" id={id} tabIndex={id ? -1 : undefined}>
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground" aria-live="polite">
           {value.from && value.to
@@ -167,7 +176,7 @@ export function AvailabilityRangePicker({
             type="button"
             aria-label={t('arp_prev_month')}
             disabled={prevDisabled}
-            className="h-8 w-8 flex items-center justify-center rounded-md border bg-card hover:bg-accent disabled:opacity-40 disabled:pointer-events-none transition-colors"
+            className="h-8 w-8 max-sm:h-11 max-sm:w-11 flex items-center justify-center rounded-md border bg-card hover:bg-accent disabled:opacity-40 disabled:pointer-events-none transition-colors"
             onClick={() => setCursor(c => addMonths(c, -1))}
           >
             <IconChevronLeft size={16} />
@@ -175,7 +184,7 @@ export function AvailabilityRangePicker({
           <button
             type="button"
             aria-label={t('arp_next_month')}
-            className="h-8 w-8 flex items-center justify-center rounded-md border bg-card hover:bg-accent transition-colors"
+            className="h-8 w-8 max-sm:h-11 max-sm:w-11 flex items-center justify-center rounded-md border bg-card hover:bg-accent transition-colors"
             onClick={() => setCursor(c => addMonths(c, 1))}
           >
             <IconChevronRight size={16} />
@@ -199,7 +208,7 @@ export function AvailabilityRangePicker({
               </p>
               <div className="grid grid-cols-7 gap-y-1 text-center">
                 {days.slice(0, 7).map(d => (
-                  <span key={`h-${format(d, 'i')}`} className="w-10 text-xs font-medium text-muted-foreground pb-2 mb-1 border-b border-border">
+                  <span key={`h-${format(d, 'i')}`} className="w-10 max-sm:w-11 text-xs font-medium text-muted-foreground pb-2 mb-1 border-b border-border">
                     {format(d, 'EEEEEE', { locale })}
                   </span>
                 ))}
@@ -210,6 +219,7 @@ export function AvailabilityRangePicker({
                   }
                   const past = disablePast && iso < todayIso;
                   const nightBlocked = isNightBlocked(iso, blocked);
+                  const nightFull = !nightBlocked && full.length > 0 && isNightBlocked(iso, full);
                   const isFrom = value.from === iso;
                   const isTo = value.to === iso;
                   const inRange = Boolean(
@@ -218,15 +228,18 @@ export function AvailabilityRangePicker({
                   // A blocked day still accepts a click while a departure is
                   // being picked — it may be a valid checkout-only day; the
                   // handler decides. Only past days are truly inert.
+                  // a past day is inert (disabled) but still readable: the muted colour, never a fainter one
                   const cls = past
-                    ? 'text-muted-foreground/40'
+                    ? 'text-muted-foreground'
                     : isFrom || isTo
                       ? 'bg-primary text-primary-foreground font-medium'
                       : inRange
                         ? 'bg-primary/10'
                         : nightBlocked
                           ? 'text-muted-foreground/60 line-through bg-muted/60'
-                          : 'hover:bg-accent';
+                          : nightFull
+                            ? 'bg-muted/60 text-muted-foreground hover:bg-accent'
+                            : 'hover:bg-accent';
                   // A completed range reads as one band: only its ends are rounded.
                   const shape = isFrom && value.to
                     ? 'rounded-l-md'
@@ -241,9 +254,11 @@ export function AvailabilityRangePicker({
                       type="button"
                       disabled={past}
                       data-day={iso}
+                      data-blocked={nightBlocked ? '' : undefined}
+                      data-full={nightFull ? '' : undefined}
                       aria-label={format(d, 'PPP', { locale })}
                       aria-pressed={isFrom || isTo}
-                      className={`h-10 w-10 text-sm flex items-center justify-center transition-colors ${shape} ${cls}`}
+                      className={`h-10 w-10 max-sm:h-11 max-sm:w-11 text-sm flex items-center justify-center transition-colors ${shape} ${cls}`}
                       onClick={() => clickDay(iso)}
                     >
                       {format(d, 'd')}
@@ -258,6 +273,8 @@ export function AvailabilityRangePicker({
 
       {hint ? (
         <p className="text-sm text-destructive" role="status">{hint}</p>
+      ) : waiting ? (
+        <p className="text-sm font-medium" role="status" data-range-waiting="">{t('arp_hint_full')}</p>
       ) : null}
 
       {legend ? (
@@ -270,6 +287,12 @@ export function AvailabilityRangePicker({
             <span className="h-3 w-3 rounded-sm bg-muted line-through" aria-hidden="true" />
             {t('arp_legend_blocked')}
           </span>
+          {full.length > 0 ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-sm bg-muted" aria-hidden="true" />
+              {t('arp_legend_full')}
+            </span>
+          ) : null}
           <span className="inline-flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-sm bg-primary" aria-hidden="true" />
             {t('arp_legend_selected')}

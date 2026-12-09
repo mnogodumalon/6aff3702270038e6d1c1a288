@@ -22,7 +22,7 @@
  * number.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { JourneyPort, JourneyRecord } from './port';
+import type { ReadPort, JourneyRecord } from './port';
 import type { EntityKey } from './rules';
 import { t } from '@/i18n';
 
@@ -43,7 +43,7 @@ export interface RecordCountOptions {
   enabled?: boolean;
 }
 
-export function useRecordCount(port: JourneyPort, entity: EntityKey, opts: RecordCountOptions = {}): RecordCount {
+export function useRecordCount(port: ReadPort, entity: EntityKey, opts: RecordCountOptions = {}): RecordCount {
   const { filter, enabled = true } = opts;
   const [count, setCount] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(enabled);

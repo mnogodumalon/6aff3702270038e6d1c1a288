@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { usePublicWizardColumn } from '@/lib/journey/publicColumn';
 import { usePolicyVersion } from '@/lib/journey/usePolicy';
+import { withRecordNames } from '@/lib/journey/recordLabels';
 import { useSearchParams } from 'react-router-dom';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
@@ -32,11 +33,12 @@ import {
   DRAFT_CLEARED_EVENT,
   clearJourneyDraft,
   readJourneyDraft,
+  claimJourneyDraft,
   removeJourneyDraft,
   writeJourneyDraft,
 } from '@/lib/journey/draft';
-import { isEmptyValue, labelOf } from '@/lib/journey/rules';
-import { setActiveWizardStep, type StepForm } from '@/lib/journey/useStepForm';
+import { isEmptyValue, isUnfilled, labelOf } from '@/lib/journey/rules';
+import { onWizardStepRequest, setActiveWizardStep, type StepForm, type SummaryItem } from '@/lib/journey/useStepForm';
 import { FieldErrorSummary } from './FieldErrorSummary';
 
 /**
@@ -182,6 +184,9 @@ interface IntentWizardShellProps {
    *  the route is not public, else `plain` — pages built before this prop
    *  keep their look. */
   surface?: 'card' | 'plain';
+  /** Answers no form holds — the record the visitor picked on a step (the game, the workshop, the
+   *  room) — shown as chips with the forms' answers; it was missing there (fleet 0.0.643, live). */
+  answers?: SummaryItem[];
   children: ReactNode;
 }
 
@@ -244,6 +249,7 @@ export function IntentWizardShell({
   draftKey,
   intro: introProp,
   surface,
+  answers,
   children,
 }: IntentWizardShellProps) {
   // Forms learn a field's step from the step it was filled on (drives "Ändern"
@@ -261,7 +267,8 @@ export function IntentWizardShell({
     Children.forEach(children, child => {
       if (isValidElement(child) && child.type === WizardStep) {
         const p = child.props as WizardStepProps;
-        defs.push({ label: p.label, key: p.key, enabledIf: p.enabledIf, heading: p.heading, description: p.description, needs: p.needs });
+        // the element's key — React never passes `key` into props (React 19 warns on every read of `p.key`)
+        defs.push({ label: p.label, key: child.key ?? undefined, enabledIf: p.enabledIf, heading: p.heading, description: p.description, needs: p.needs });
         nodes.push(p.children ?? null);
       } else if (child !== null && child !== undefined && child !== false) {
         rest.push(child);
@@ -339,6 +346,13 @@ export function IntentWizardShell({
   const pendingFocusRef = useRef<string | null>(null);
   const mountedRef = useRef(false);
   const suspendedRef = useRef(false);
+  // the draft key this shell has READ — saving waits for it. A key that changes
+  // after mount (a public page's `beitrag-${frage ?? 'none'}` once the question
+  // loads) used to be read never and then OVERWRITTEN with the empty form, so a
+  // reload lost the participant's text (P-14, Abnahme 5).
+  const restoredKeyRef = useRef<string | null>(null);
+  // set by a restore: the save effect of the same commit still sees the empty forms
+  const justRestoredRef = useRef(false);
   const formsRef = useRef<StepForm[] | undefined>(forms);
   formsRef.current = forms;
 
@@ -378,6 +392,19 @@ export function IntentWizardShell({
     },
     [onStepChange],
   );
+
+  // a flow opened for one record starts after the steps that pick it (requestWizardStep)
+  const stepRef = useRef(currentStep);
+  stepRef.current = currentStep;
+  const enabledRef = useRef(enabledSteps);
+  enabledRef.current = enabledSteps;
+  useEffect(() => onWizardStepRequest(step => {
+    if (stepRef.current !== 1) return;          // the person moved already
+    const to = enabledRef.current.find(n => n >= step);
+    if (!to || to === 1) return;
+    setStarted(true);
+    onStepChange(to);
+  }), [onStepChange]);
 
   const next = useCallback(() => {
     if (returnTo !== null && returnTo !== currentStep) {
@@ -425,10 +452,18 @@ export function IntentWizardShell({
     setSearchParams(params, { replace: true });
   }, [currentStep, searchParams, setSearchParams]);
 
-  // Mount: restore the draft (wins over ?step=), else read the step from the URL.
+  // the shell keeps this key's form values — useJourneySubmit then leaves them alone
+  useEffect(() => (draftKey ? claimJourneyDraft(draftKey) : undefined), [draftKey]);
+
+  // Restore the draft (wins over ?step=) on mount AND whenever the key becomes
+  // another one; else read the step from the URL (first mount only).
   useEffect(() => {
+    const first = restoredKeyRef.current === null;
+    if (draftKey && restoredKeyRef.current === draftKey) return;
+    restoredKeyRef.current = draftKey ?? '';
     const draft = draftKey && formsRef.current ? readJourneyDraft(draftKey) : null;
     if (draft) {
+      justRestoredRef.current = true;
       formsRef.current?.forEach((f, i) => {
         if (draft.data[i]) f.reset(draft.data[i], draft.labels?.[i]);
       });
@@ -443,19 +478,32 @@ export function IntentWizardShell({
         const data = draft.data[i] ?? {};
         for (const key of f.keys) {
           const s = f.stepOf(key);
-          if (s !== undefined && s < target && f.required(key) && isEmptyValue(data[key])) target = s;
+          if (s !== undefined && s < target && f.required(key) && isUnfilled(f.entity, key, data[key])) target = s;
         }
       });
       if (target !== currentStep) onStepChange(target);
       return;
     }
+    if (!first) return;
     const urlStep = parseInt(searchParams.get('step') ?? '', 10);
     if (urlStep >= 1 && urlStep <= steps.length && urlStep !== currentStep) {
+      // the same hole rule as the draft: ?step= is a place, not an answer — a ?step=4 left in the URL
+      // by a page that was sent („another“ opens the empty form again) landed on an empty review (V2)
+      // an EMPTY form never starts beyond its first step (nothing was answered that a later step could build on)
+      const anyFilled = (formsRef.current ?? []).some(f => f.keys.some(k => !isUnfilled(f.entity, k, f.values[k])));
+      let target = anyFilled ? urlStep : 1;
+      formsRef.current?.forEach(f => {
+        for (const key of f.keys) {
+          const s = f.stepOf(key);
+          if (s !== undefined && s < target && f.required(key) && isUnfilled(f.entity, key, f.values[key])) target = s;
+        }
+      });
+      if (target === currentStep) return;
       setStarted(true);
-      onStepChange(urlStep);
+      onStepChange(target);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [draftKey]);
 
   // Save the draft on every change — suspended after a success cleared it,
   // until the wizard is back on step 1 (a success step must not re-write the
@@ -463,6 +511,8 @@ export function IntentWizardShell({
   const valuesSignature = forms ? JSON.stringify(forms.map(f => f.values)) : '';
   useEffect(() => {
     if (!draftKey || !forms) return;
+    if (restoredKeyRef.current !== draftKey) return;   // not read yet — never overwrite it
+    if (justRestoredRef.current) { justRestoredRef.current = false; return; }
     if (suspendedRef.current) {
       if (currentStep !== 1) return;
       suspendedRef.current = false;
@@ -589,8 +639,7 @@ export function IntentWizardShell({
     );
   }
 
-  const chips = (forms ?? [])
-    .flatMap(f => f.summary())
+  const chips = [...(answers ?? []), ...(forms ?? []).flatMap(f => f.summary())]
     .filter(r => r.step !== undefined && r.step < currentStep && r.value !== '—');
   const showIntro = Boolean(intro) && ((currentStep === 1 && !started) || introOpen);
   const currentLabel = steps[currentStep - 1]?.label ?? '';
@@ -690,7 +739,7 @@ export function IntentWizardShell({
                     disabled={completed || n > currentStep}
                     aria-current={isCurrent ? 'step' : undefined}
                     aria-label={`${step.label} (${pos}/${total})${isDone ? ` – ${t('wz_step_done')}` : ''}`}
-                    className={`flex flex-col items-center gap-1 min-w-0 rounded-xl px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                    className={`flex flex-col items-center gap-1 min-w-11 min-h-11 rounded-xl px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                       navigable ? 'cursor-pointer' : 'cursor-default'
                     } disabled:cursor-default`}
                   >
@@ -731,7 +780,7 @@ export function IntentWizardShell({
         </nav>
 
         {chips.length > 0 && !showIntro && !completed && chipSuppressors === 0 && (
-          <div className="flex flex-wrap gap-2" aria-label={t('wz_answers')}>
+          <div className="flex flex-wrap gap-2" aria-label={t('wz_answers')} data-wizard-answers="">
             {chips.map(c => (
               <button
                 key={c.key}
@@ -741,7 +790,7 @@ export function IntentWizardShell({
                 title={t('ss_change')}
               >
                 <span className="text-muted-foreground">{c.label}:</span>
-                <span className="font-medium truncate max-w-[14rem]">{c.value}</span>
+                <span className="font-medium truncate max-w-[14rem]">{withRecordNames(c.value, t('v_record_unnamed'))}</span>
               </button>
             ))}
           </div>

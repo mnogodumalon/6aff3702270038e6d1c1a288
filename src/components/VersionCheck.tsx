@@ -551,7 +551,7 @@ export function VersionCheck() {
       {/* Build-Karte: ein Fremd-Build läuft — ersetzt den Update-Button,
           denn ein Update-Klick würde jetzt ohnehin nur vorgemerkt. */}
       {buildPct !== null && !showPanel && (
-        <div className="mx-3 mt-1 px-3 py-2 w-[calc(100%-1.5rem)] rounded-lg text-xs font-medium text-[#2563eb] bg-secondary border border-[#bfdbfe]">
+        <div className="mx-3 mt-1 px-3 py-2 w-[calc(100%-1.5rem)] rounded-lg text-xs font-medium text-info bg-secondary border border-info-border">
           <div className="flex items-center gap-2">
             <IconRefresh size={13} className="shrink-0 animate-spin [animation-direction:reverse] motion-reduce:animate-none" />
             <span className="flex-1 min-w-0">{buildPillText}</span>
@@ -572,7 +572,7 @@ export function VersionCheck() {
       {updateAvailable && !showPanel && buildPct === null && (
         <button
           onClick={() => setUpdateDialogOpen(true)}
-          className="flex items-center gap-2 mx-3 mt-1 px-3 py-1.5 w-[calc(100%-1.5rem)] rounded-lg text-xs font-medium text-[#2563eb] bg-secondary border border-[#bfdbfe] hover:bg-[#dbeafe] transition-colors"
+          className="flex items-center gap-2 mx-3 mt-1 px-3 py-1.5 w-[calc(100%-1.5rem)] rounded-lg text-xs font-medium text-info bg-secondary border border-info-border hover:bg-info-border/40 transition-colors"
         >
           <IconRefresh size={13} className="shrink-0" />
           <span>{t('update_available')} v{latestVersion}</span>
@@ -604,7 +604,7 @@ export function VersionCheck() {
           {/* Build-Karte im Panel: läuft ein Build, ist sie das oberste
               Element und der Update-Button bleibt unterdrückt. */}
           {buildPct !== null && !selectedBranch && (
-            <div className="w-full px-3 py-2 text-xs font-medium text-[#2563eb] bg-secondary/50 border-b border-sidebar-border">
+            <div className="w-full px-3 py-2 text-xs font-medium text-info bg-secondary/50 border-b border-sidebar-border">
               <div className="flex items-center gap-2">
                 <IconRefresh size={13} className="shrink-0 animate-spin [animation-direction:reverse] motion-reduce:animate-none" />
                 <span className="flex-1 min-w-0">{buildPillText}</span>
@@ -616,7 +616,7 @@ export function VersionCheck() {
           {updateAvailable && !selectedBranch && buildPct === null && (
             <button
               onClick={() => setUpdateDialogOpen(true)}
-              className="flex items-center gap-2 w-full px-3 py-2 text-xs font-medium text-[#2563eb] bg-secondary/50 hover:bg-secondary border-b border-sidebar-border transition-colors"
+              className="flex items-center gap-2 w-full px-3 py-2 text-xs font-medium text-info bg-secondary/50 hover:bg-secondary border-b border-sidebar-border transition-colors"
             >
               <IconRefresh size={13} className="shrink-0" />
               <span>{t('update_available')} v{latestVersion}</span>
@@ -810,7 +810,7 @@ export function VersionCheck() {
       )}
 
       {status === 'busy' && (
-        <div className="mx-3 mt-1 px-3 py-1.5 text-xs text-[#2563eb] bg-secondary border border-[#bfdbfe] rounded-lg">
+        <div className="mx-3 mt-1 px-3 py-1.5 text-xs text-info bg-secondary border border-info-border rounded-lg">
           {t('update_busy_queued', { min: busyAgeMin })}
         </div>
       )}

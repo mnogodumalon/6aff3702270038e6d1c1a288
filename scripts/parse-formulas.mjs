@@ -281,6 +281,20 @@ async function readToolOwned(planPath) {
   for (const [entity, fields] of Object.entries(parsed)) {
     if (Array.isArray(fields) && fields.length) out.set(normEntity(entity), new Set(fields));
   }
+  // EF-25: a yes/no that holds for ONE record per parent (EXCLUSIVE_FLAGS) is set by the
+  // one-click that clears the siblings — never a default (Bau 15: `'aktiv': { kind: 'literal',
+  // value: true }` made every new interaction active next to the running one)
+  const x = src.match(/EXCLUSIVE_FLAGS[^=]*=\s*(\{\}|\{[\s\S]*?\n\});/);
+  if (x) {
+    try {
+      for (const [entity, flags] of Object.entries(JSON.parse(x[1]))) {
+        const key = normEntity(entity);
+        const set = out.get(key) ?? new Set();
+        for (const f of Object.keys(flags || {})) set.add(f);
+        if (set.size) out.set(key, set);
+      }
+    } catch { /* unreadable — the dialog still hides the field */ }
+  }
   return out;
 }
 

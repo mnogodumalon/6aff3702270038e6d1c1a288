@@ -10,10 +10,10 @@ import type { MouseEvent, ReactNode } from 'react';
  * a pending row pulses in grey. The Abläufe list is dashboard content and
  * cannot reach that component — but it has to look exactly like its
  * neighbours (the public pages widget right below it), so this is the same
- * markup with the same values. The colours are the widget library's literals
- * (`--colors-raspberry-100` #fff4ed, `--colors-orange-600` #d24601,
- * `--colors-grey-300` #767676) — they live only inside the widgets' shadow
- * roots, not on :root, so they are copied, not referenced. The font size does
+ * markup with the same values. The colours are OUR tokens, whose light and
+ * dark values are the widget library's (hover `bg-accent` = its
+ * background-brand-secondary, here `--nav-here`, pending `--text-subtle`) —
+ * the library's own variables live only inside its shadow roots. The font size does
  * follow the section: a dense `la-nav-section` sets `--la-nav-text-size` on its
  * slot and the rows inherit it.
  */
@@ -49,7 +49,7 @@ export function NavRows({ rows, ariaLabel, onSelect }: NavRowsProps) {
         const title = <span className="min-w-0 truncate leading-normal">{row.title}</span>;
         if (row.pending) {
           return (
-            <span key={row.key} title={row.title} aria-busy="true" className={`${ROW} animate-pulse cursor-default text-[#767676]`}>
+            <span key={row.key} title={row.title} aria-busy="true" className={`${ROW} animate-pulse cursor-default text-text-subtle`}>
               {icon}
               {title}
             </span>
@@ -61,12 +61,12 @@ export function NavRows({ rows, ariaLabel, onSelect }: NavRowsProps) {
             href={row.url ?? '#'}
             title={row.title}
             aria-current={row.here ? 'page' : undefined}
-            className={`${ROW} ${row.here ? 'text-[#d24601] font-medium cursor-default' : 'text-black hover:bg-[#fff4ed] hover:text-[#d24601]'}`}
+            className={`${ROW} ${row.here ? 'text-[var(--nav-here)] font-medium cursor-default' : 'text-foreground hover:bg-accent hover:text-accent-foreground'}`}
             onClick={e => onSelect?.(row, e)}
           >
             {icon}
             {title}
-            {row.badge && <span className="shrink-0 rounded-full bg-[#fff4ed] px-1.5 py-0.5 text-[0.65rem] font-medium leading-none text-[#d24601]">{row.badge}</span>}
+            {row.badge && <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.5 text-[0.65rem] font-medium leading-none text-accent-foreground">{row.badge}</span>}
           </a>
         );
       })}

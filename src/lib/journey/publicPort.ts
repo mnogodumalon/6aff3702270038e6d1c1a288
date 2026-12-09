@@ -14,12 +14,20 @@
  */
 import {
   createPublicRecord,
+  deletePublicRecord,
+  doorsFromHash,
+  getPublicRecord,
   listPublicRecords,
+  PageUnavailableError,
+  prepareChallenge,
   recordRef,
+  updatePublicRecord,
   type PublicPageConfig,
   type PublicPagesConfig,
+  type PublicRecordResult,
 } from '@/lib/publicClient';
 import { JourneyPortError, toWirePayload, type JourneyPort, type JourneyRecord } from './port';
+import { Sentry } from '@/lib/sentry';
 import { matchesSearch } from './search';
 import { ENTITIES, type EntityKey } from './rules';
 import { LOOKUP_OPTIONS } from '@/types/app';
@@ -58,13 +66,114 @@ function appIdOf(entity: EntityKey): string {
   return info.appId;
 }
 
-export function createPublicPort(cfg: PublicPagesConfig, page: PublicPageConfig): JourneyPort {
-  const port: JourneyPort = {
+/** The public door with EF-50's two extra ways: a visitor changes or withdraws a record of
+ *  THEIR OWN submission, proven by the submission's key (`useOwnSubmission` drives them).
+ *  `editOwn` is null while the page (or the deployment) does not offer it. */
+export interface PublicJourneyPort extends JourneyPort {
+  editOwn: { entity: string; fields: string[]; keyField: string } | null;
+  updateOwn(entity: EntityKey, id: string, values: Record<string, unknown>, key: string): Promise<JourneyRecord>;
+  removeOwn(entity: EntityKey, id: string, key: string): Promise<void>;
+}
+
+/** F3: a list this door could not hand out whole — `isIncompleteList` (port.ts) recognises it by its name */
+export class IncompleteListError extends Error {
+  readonly entity: string;
+  readonly read: number;
+  /** what WAS read — a single record found in it is certain, whatever the list's end */
+  readonly partial: Record<string, PublicRecordResult>;
+  constructor(entity: string, read: number, partial: Record<string, PublicRecordResult> = {}) {
+    super(`list of ${entity} incomplete after ${read} records`);
+    this.name = 'IncompleteListError';
+    this.entity = entity;
+    this.read = read;
+    this.partial = partial;
+  }
+}
+
+/** F3: one answer of a list without a declared max_records (the grant's default, DEFAULT_LIST_RECORDS) */
+const DEFAULT_PAGE = 100;
+/** F3: past this many pages the page says it cannot check safely instead of reading on */
+const PAGE_CEILING = 40;
+const reported = new Set<string>();
+
+export function createPublicPort(cfg: PublicPagesConfig, page: PublicPageConfig): PublicJourneyPort {
+  // The proof-of-work for every create is solved while the visitor reads and
+  // types, not when they press „Senden“ (Abnahme 7: the confirmation took
+  // 1.8 s, most of it the challenge; PublicFormPage did this, the port did not).
+  // A token goes stale after 4 min — submit then solves a fresh one as before.
+  try {
+    const creates = (page.endpoints ?? []).filter(e => e.op === 'create' && e.app_id);
+    for (const ep of creates.length ? creates : [{ app_id: page.app_id }]) {
+      if (ep.app_id) prepareChallenge(cfg, page, 'POST', `/apps/${ep.app_id}/records`);
+    }
+  } catch { /* a pre-solve never blocks the page */ }
+  const eo = page.edit_own && page.edit_own.app_id && page.edit_own.key_field ? page.edit_own : null;
+  // the page runs on a record's doors (the link carried `tor=`): its parent is read by its single path
+  const doorParent = page.door_per_record && doorsFromHash(page) ? page.door_per_record : null;
+  const linkedId = (): string | null => (page.link_param && typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get(page.link_param.name) : null);
+  const parentRecord = async (id?: string): Promise<JourneyRecord | null> => {
+    const rid = id ?? linkedId();
+    if (!doorParent || !rid || !/^[a-f0-9]{24}$/i.test(rid)) return null;
+    try {
+      const r = await getPublicRecord(cfg, page, doorParent.app_id, rid);
+      return { id: r.id ?? rid, fields: hydrateLookups(doorParent.entity as EntityKey, (r.fields ?? {}) as Record<string, unknown>), createdAt: r.created_at ?? null };
+    } catch (e) {
+      if (e instanceof PageUnavailableError) return null;      // not this door's record — „gone“, like a list without it
+      throw e;                                                  // a network error stays one (offline way)
+    }
+  };
+  // F3: the grant answers ONE page (at most the list policy's max_records) — a page that counts reads
+  // page after page with `offset` until a short page ends the list. When it cannot be sure it has the
+  // whole list (the same records come back, or past PAGE_CEILING pages) it throws IncompleteListError
+  // and reports once — never a silent count from the first page.
+  const pageSize = (appId: string): number => {
+    const sizes = (page.endpoints ?? []).filter(e => e.op === 'list' && e.app_id === appId).map(e => Number(e.max_records) || 0);
+    return Math.max(0, ...sizes) || DEFAULT_PAGE;
+  };
+  const readWhole = async (entity: EntityKey): Promise<Record<string, PublicRecordResult>> => {
+    const appId = appIdOf(entity);
+    const size = pageSize(appId);
+    const out: Record<string, PublicRecordResult> = {};
+    // a record that came at offset ≥ size proves the door pages per answer; until then a list that reached
+    // `size` may be a list the platform cut as a WHOLE (max_records of the whole list, an empty page after
+    // it) — unproven live, so it counts as incomplete, never as „exactly size“
+    let beyond = false;
+    for (let n = 0, offset = 0; ; n++) {
+      if (n >= PAGE_CEILING) return incomplete(entity, out);
+      const part = await listPublicRecords(cfg, page, { appId, limit: size, offset });
+      const ids = Object.keys(part);
+      if (ids.some(id => id in out)) return incomplete(entity, out);   // the door ignores the offset
+      Object.assign(out, part);
+      if (offset >= size && ids.length > 0) beyond = true;
+      if (ids.length < size) return Object.keys(out).length >= size && !beyond ? incomplete(entity, out) : out;
+      offset += ids.length;
+    }
+  };
+  const incomplete = (entity: string, out: Record<string, PublicRecordResult>): never => {
+    const err = new IncompleteListError(entity, Object.keys(out).length, out);
+    if (!reported.has(entity)) {
+      reported.add(entity);
+      try {
+        Sentry.captureException(err, { tags: { public_list: 'incomplete', entity, page: page.title ?? '' }, extra: { read: Object.keys(out).length } });
+      } catch { /* Sentry unavailable */ }
+    }
+    throw err;
+  };
+  const port: PublicJourneyPort = {
     door: 'public',
+    editOwn: eo ? { entity: eo.entity, fields: [...eo.fields], keyField: eo.key_field } : null,
     async list(entity, opts) {
-      const map = await listPublicRecords(cfg, page, {
-        appId: appIdOf(entity), limit: opts?.limit ?? 500, offset: opts?.offset,
-      });
+      // EF-60: on a page reached through a record's doors the PARENT has no collection — the
+      // read door answers the linked record alone. `list` and `get` of the parent are that one
+      // record, so a page (and freshRef / freshFlag in a submit's check) reads it like any other.
+      if (doorParent && entity === doorParent.entity) {
+        const one = await parentRecord();
+        return one ? [one] : [];
+      }
+      const map = opts?.limit !== undefined || opts?.offset !== undefined
+        ? await listPublicRecords(cfg, page, { appId: appIdOf(entity), limit: opts?.limit, offset: opts?.offset })
+        : await readWhole(entity);
       const rows = Object.entries(map).map(([id, r]): JourneyRecord => ({
         id: r.id ?? id,
         fields: hydrateLookups(entity, (r.fields ?? {}) as Record<string, unknown>),
@@ -85,8 +194,19 @@ export function createPublicPort(cfg: PublicPagesConfig, page: PublicPageConfig)
     },
     // No per-record path on a grant: the page the grant hands out is searched.
     async get(entity, id) {
-      const rows = await port.list(entity);
-      return rows.find(r => r.id === id) ?? null;
+      if (doorParent && entity === doorParent.entity) return parentRecord(id);
+      try {
+        const rows = await port.list(entity);
+        return rows.find(r => r.id === id) ?? null;
+      } catch (e) {
+        // corpus X2 (04.12.2026): the active question — a list of ONE the grant cuts — read whole came back
+        // „one, then nothing“, which cannot be told from a cut list; the record looked for WAS read, and the
+        // send failed over the list's end. Only a record not read stays unknown (the error goes on).
+        const hit = e instanceof IncompleteListError ? Object.entries(e.partial).find(([k, r]) => (r.id ?? k) === id) : undefined;
+        if (!hit) throw e;
+        const [k, r] = hit;
+        return { id: r.id ?? k, fields: hydrateLookups(entity, (r.fields ?? {}) as Record<string, unknown>), createdAt: r.created_at ?? null };
+      }
     },
     async create(entity, values) {
       const appId = appIdOf(entity);
@@ -103,7 +223,24 @@ export function createPublicPort(cfg: PublicPagesConfig, page: PublicPageConfig)
         );
       }
       const r = await createPublicRecord(cfg, target, toWirePayload(entity, values, port));
-      return { id: r.id, fields: hydrateLookups(entity, (r.fields ?? {}) as Record<string, unknown>), createdAt: r.created_at ?? null };
+      return { id: r.id, fields: hydrateLookups(entity, (r.fields ?? {}) as Record<string, unknown>), createdAt: r.created_at ?? null,
+        recordKey: r.record_key ?? null };
+    },
+    // EF-50: the visitor's own record — only the entity the page declared, only its fields
+    async updateOwn(entity, id, values, key) {
+      const appId = appIdOf(entity);
+      if (!eo || eo.app_id !== appId) {
+        throw new JourneyPortError(`This public page lets nobody change '${entity}' records (edit_own: ${eo ? eo.entity : 'none'}).`);
+      }
+      const r = await updatePublicRecord(cfg, page, appId, id, toWirePayload(entity, values, port), key);
+      return { id: r.id ?? id, fields: hydrateLookups(entity, (r.fields ?? {}) as Record<string, unknown>), createdAt: r.created_at ?? null };
+    },
+    async removeOwn(entity, id, key) {
+      const appId = appIdOf(entity);
+      if (!eo || eo.app_id !== appId) {
+        throw new JourneyPortError(`This public page lets nobody withdraw '${entity}' records (edit_own: ${eo ? eo.entity : 'none'}).`);
+      }
+      await deletePublicRecord(cfg, page, appId, id, key);
     },
     ref: (appId, recordId) => recordRef(cfg, page, appId, recordId),
   };

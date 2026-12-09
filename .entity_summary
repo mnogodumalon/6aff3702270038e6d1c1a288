@@ -55,7 +55,7 @@ createRecordUrl from the service. Note the lowercase `l` in the service path.
   ≡ 3 records at build time
   ⚙ getHotels() · getHotel(id) · createHotel(fields) · updateHotel(id, fields) · deleteHotel(id) · queryHotels({ filter, orderby, limit, offset, fields }) · countHotels(filter?)
 - Hotelpräferenzen (hotelpraeferenzen): vorname!^[string/text], nachname!^[string/text], hotels_gemocht^[multipleapplookup/select] "Hotels, die ich mag", hotels_nicht_gemocht^[multipleapplookup/select] "Hotels, die ich nicht mag"
-  ≡ 3 records at build time
+  ≡ 4 records at build time
   ◈ hotels_gemocht → record (hotels, EntitySelectStep) · hotels_nicht_gemocht → record (hotels, EntitySelectStep)
   ⚙ getHotelpraeferenzen() · getHotelpraeferenzenEntry(id) · createHotelpraeferenzenEntry(fields) · updateHotelpraeferenzenEntry(id, fields) · deleteHotelpraeferenzenEntry(id) · queryHotelpraeferenzen({ filter, orderby, limit, offset, fields }) · countHotelpraeferenzen(filter?)
   ✚ EnrichedHotelpraeferenzen adds ONLY hotels_gemochtName, hotels_nicht_gemochtName — via enrichHotelpraeferenzen(hotelpraeferenzen, { hotelsMap }), all maps required

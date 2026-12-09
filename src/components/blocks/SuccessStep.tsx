@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react';
 import { Button } from '@/components/ui/button';
 import { IconCheck, IconCircleCheck, IconCopy, IconPrinter } from '@tabler/icons-react';
 import { t } from '@/i18n';
@@ -7,7 +7,9 @@ import type { StepForm, SummaryItem } from '@/lib/journey/useStepForm';
 import type { JourneyResult, JourneySubmit } from '@/lib/journey/useJourneySubmit';
 import { useWizard } from './IntentWizardShell';
 import { resolveFlowHref } from '@/lib/journey/flowLinks';
+import { withRecordNames } from '@/lib/journey/recordLabels';
 import { INTENTS } from '@/config/intents';
+import { nounOne } from '@/config/plan';
 
 /**
  * SuccessStep — the end of a journey that keeps working.
@@ -58,7 +60,76 @@ export interface SuccessStepProps {
   /** Copy and print are offered by default — an internal status flip may want neither. */
   actions?: { copy?: boolean; print?: boolean };
   printLabel?: string;
+  /** The counter-action of the changed record (PV-15) — `undo={flow.undo}`:
+   *  one button, the record goes back, the page says so. */
+  undo?: { label?: string; run: () => Promise<unknown> };
   children?: ReactNode;
+}
+
+/**
+ * SuccessCard — what every public and journey page shows once a send went through: the check, the heading,
+ * the facts that were sent, then the page's own lines, a hint and the follow-up buttons. `SuccessStep` draws
+ * it for a wizard run; the generator's designed pages (DesignedEntry, DesignedVote) draw it from their own
+ * state — one look for the same moment (04.12.2026: the designed pages had their own smaller card).
+ */
+export interface SuccessRow { key?: string; label: string; value: ReactNode }
+
+export interface SuccessCardProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
+  heading: ReactNode;
+  /** Attributes on the heading (a page's own marker). */
+  headingProps?: HTMLAttributes<HTMLHeadingElement> & Record<`data-${string}`, string | undefined>;
+  rows?: SuccessRow[];
+  rowsProps?: Record<`data-${string}`, string>;
+  /** The page's own lines, under the facts. */
+  children?: ReactNode;
+  /** „Wie geht es weiter“ — screen only. */
+  hint?: ReactNode;
+  /** The follow-up buttons (first = primary). */
+  actions?: ReactNode;
+  /** Sets `data-journey-success` — false for a state that only looks back („Du hast schon abgestimmt“). */
+  success?: boolean;
+  /** Focus target after the send (a plain prop: the harness React of the smoke run has no ref-as-prop). */
+  focusRef?: Ref<HTMLDivElement>;
+}
+
+export function SuccessCard({ heading, headingProps, rows = [], rowsProps, children, hint, actions, success = true, className = '', focusRef, ...rest }: SuccessCardProps) {
+  return (
+    <div ref={focusRef} className={`space-y-6 ${className}`.trim()} {...(success ? { 'data-journey-success': '' } : {})} {...rest}>
+      <div className="flex items-start gap-4">
+        <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center shrink-0">
+          <IconCircleCheck size={26} stroke={1.75} className="text-primary" aria-hidden="true" />
+        </div>
+        <div className="min-w-0 self-center">
+          <h2 className="text-xl font-semibold tracking-tight" {...headingProps}>{heading}</h2>
+        </div>
+      </div>
+
+      {/* `@container` like SummaryStep: columns follow the card, not the viewport. */}
+      {rows.length > 0 && (
+        <dl className="rounded-2xl border border-border bg-card divide-y divide-border @container" {...rowsProps}>
+          {rows.map((r, i) => (
+            <div key={r.key ?? `${r.label}-${i}`} className="grid grid-cols-1 @md:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] gap-x-4 px-5 py-2.5 items-baseline">
+              <dt className="text-sm text-muted-foreground">{r.label}</dt>
+              <dd className="text-sm font-medium whitespace-pre-line break-words min-w-0">{r.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {children}
+
+      {hint && (
+        // Screen-only: a "what happens next" hint is guidance for the person at
+        // the screen, not part of the printed confirmation.
+        <div className="rounded-2xl bg-muted/40 px-5 py-4" data-no-print="">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">{t('sx_next_title')}</h3>
+          <p className="text-sm">{hint}</p>
+        </div>
+      )}
+
+      {actions ? <div className="flex flex-wrap items-center gap-2" data-no-print="">{actions}</div> : null}
+    </div>
+  );
 }
 
 export function SuccessStep({
@@ -73,9 +144,16 @@ export function SuccessStep({
   restartLabel,
   actions,
   printLabel,
+  undo,
   children,
 }: SuccessStepProps) {
   const showCopy = actions?.copy ?? true;
+  const [undone, setUndone] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
+  const runUndo = async () => {
+    if (!undo || undone === 'busy' || undone === 'done') return;
+    setUndone('busy');
+    try { await undo.run(); setUndone('done'); } catch { setUndone('error'); }
+  };
   const showPrint = actions?.print ?? true;
   const created = verb ? verb === 'created' : result.created !== false;
   const [copied, setCopied] = useState(false);
@@ -92,7 +170,7 @@ export function SuccessStep({
   useEffect(() => suppressHeading?.(), [suppressHeading]);
 
   const heading = title ?? (result.entity && result.primary.id
-    ? t(created ? 'sx_default_title' : 'sx_default_title_updated', { entity: entityLabel(result.entity) })
+    ? t(created ? 'sx_default_title' : 'sx_default_title_updated', { entity: nounOne(result.entity, entityLabel(result.entity)) })
     : t('sx_saved'));
   // Facts: explicit `facts`, else the forms' filled rows, else what the review
   // step showed — an update-only journey keeps its answers in page state, so
@@ -103,7 +181,7 @@ export function SuccessStep({
   const rows = (facts ?? (formRows.length > 0 ? formRows : (result.summary ?? []).filter(r => r.value !== '—'))).slice(0, 10);
 
   const copy = async () => {
-    const lines = [heading, ...rows.map(r => `${r.label}: ${r.value}`)];
+    const lines = [heading, ...rows.map(r => `${r.label}: ${withRecordNames(r.value, t('v_record_unnamed'))}`)];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopied(true);
@@ -143,62 +221,44 @@ export function SuccessStep({
   });
 
   return (
-    <div className="journey-print space-y-6" data-journey-success="">
-      <style>{`@media print { body * { visibility: hidden; } .journey-print, .journey-print * { visibility: visible; } .journey-print { position: absolute; left: 0; top: 0; width: 100%; } .journey-print [data-no-print] { display: none !important; } }`}</style>
-
-      <div className="flex items-start gap-4">
-        <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center shrink-0">
-          <IconCircleCheck size={26} stroke={1.75} className="text-primary" aria-hidden="true" />
-        </div>
-        <div className="min-w-0">
-          <h2 className="text-xl font-semibold tracking-tight">{heading}</h2>
-        </div>
-      </div>
-
-      {/* `@container` like SummaryStep: columns follow the card, not the viewport. */}
-      {rows.length > 0 && (
-        <dl className="rounded-2xl border border-border bg-card divide-y divide-border @container">
-          {rows.map((r, i) => (
-            <div key={`${r.label}-${i}`} className="grid grid-cols-1 @md:grid-cols-[minmax(0,12rem)_minmax(0,1fr)] gap-x-4 px-5 py-2.5 items-baseline">
-              <dt className="text-sm text-muted-foreground">{r.label}</dt>
-              <dd className="text-sm font-medium break-words min-w-0">{r.value}</dd>
-            </div>
+    <SuccessCard
+      className="journey-print"
+      heading={undone === 'done' ? t('sx_undone_title') : heading}
+      rows={rows.map(r => ({ label: r.label, value: withRecordNames(r.value, t('v_record_unnamed')) }))}
+      hint={whatHappensNext}
+      actions={(
+        <>
+          <style>{`@media print { body * { visibility: hidden; } .journey-print, .journey-print * { visibility: visible; } .journey-print { position: absolute; left: 0; top: 0; width: 100%; } .journey-print [data-no-print] { display: none !important; } }`}</style>
+          {followUps.map((action, i) => (
+            <Button key={`${action.label}-${i}`} type="button" variant={i === 0 ? 'default' : 'outline'} onClick={() => go(action)} className="gap-1.5">
+              {action.icon}
+              {action.label}
+            </Button>
           ))}
-        </dl>
+          <span className="flex-1" />
+          {undo && undone !== 'done' && (
+            <Button type="button" variant="outline" onClick={() => void runUndo()} disabled={undone === 'busy'} className="gap-1.5" data-journey-undo="">
+              {undo.label || t('sx_undo')}
+            </Button>
+          )}
+          {undo && undone === 'done' && <span className="text-sm text-muted-foreground" role="status">{t('sx_undone')}</span>}
+          {undo && undone === 'error' && <span className="text-sm text-destructive" role="alert">{t('sx_undo_failed')}</span>}
+          {showCopy && (
+            <Button type="button" variant="ghost" size="sm" onClick={() => void copy()} className="gap-1.5">
+              {copied ? <IconCheck size={16} aria-hidden="true" /> : <IconCopy size={16} aria-hidden="true" />}
+              {copied ? t('sx_copied') : t('sx_copy')}
+            </Button>
+          )}
+          {showPrint && (
+            <Button type="button" variant="ghost" size="sm" onClick={() => window.print()} className="gap-1.5">
+              <IconPrinter size={16} aria-hidden="true" />
+              {printLabel ?? t('sx_print')}
+            </Button>
+          )}
+        </>
       )}
-
+    >
       {children}
-
-      {whatHappensNext && (
-        // Screen-only: a "what happens next" hint is guidance for the person at
-        // the screen, not part of the printed confirmation.
-        <div className="rounded-2xl bg-muted/40 px-5 py-4" data-no-print="">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">{t('sx_next_title')}</h3>
-          <p className="text-sm">{whatHappensNext}</p>
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2" data-no-print="">
-        {followUps.map((action, i) => (
-          <Button key={`${action.label}-${i}`} type="button" variant={i === 0 ? 'default' : 'outline'} onClick={() => go(action)} className="gap-1.5">
-            {action.icon}
-            {action.label}
-          </Button>
-        ))}
-        <span className="flex-1" />
-        {showCopy && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => void copy()} className="gap-1.5">
-            {copied ? <IconCheck size={16} aria-hidden="true" /> : <IconCopy size={16} aria-hidden="true" />}
-            {copied ? t('sx_copied') : t('sx_copy')}
-          </Button>
-        )}
-        {showPrint && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => window.print()} className="gap-1.5">
-            <IconPrinter size={16} aria-hidden="true" />
-            {printLabel ?? t('sx_print')}
-          </Button>
-        )}
-      </div>
-    </div>
+    </SuccessCard>
   );
 }

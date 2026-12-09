@@ -428,7 +428,7 @@ function renderFieldValue(value: unknown, format: RecordFieldFormat, empty: stri
       : String(value);
     return (
       <div>
-        <span className="inline-flex items-center bg-secondary border border-[#bfdbfe] text-[#2563eb] rounded-[10px] px-2 py-1 text-sm font-medium">
+        <span className="inline-flex items-center bg-secondary border border-info-border text-info rounded-[10px] px-2 py-1 text-sm font-medium">
           {label}
         </span>
       </div>
@@ -491,7 +491,7 @@ export function RecordRelation({ label, name, meta, icon: Icon, href, onClick, c
   const Inner = (
     <div className="flex items-center gap-3 min-w-0">
       {Icon && (
-        <div className="shrink-0 h-10 w-10 rounded-full bg-secondary flex items-center justify-center text-[#2563eb]">
+        <div className="shrink-0 h-10 w-10 rounded-full bg-secondary flex items-center justify-center text-info">
           <Icon size={20} stroke={1.75} />
         </div>
       )}
@@ -613,11 +613,39 @@ type RecordOverlayProps = {
 };
 
 /** The family action object (WorkList/HeroBanner idiom) — accepted by `footer`. */
-export type RecordOverlayAction = { label: ReactNode; onClick: () => void };
+/** The footer's action. `onClick` may RETURN a sentence — the reason the step was
+ *  not taken; the footer shows it under the button (S-10, acceptance 4). */
+export type RecordOverlayAction = { label: ReactNode; onClick: () => void | string | Promise<void | string> };
 export type RecordOverlayFooter = ReactNode | RecordOverlayAction;
 
 // ReactElements and arrays ARE ReactNodes — only a plain object carrying
 // label+onClick is the action shape.
+/** The footer's button. A helper that REFUSES the step returns its reason as a
+ *  string („Es ist schon „Ideen 1“ geöffnet — bitte erst schließen.“); the
+ *  Kanban shows such a text as its banner, the footer used to swallow it
+ *  (acceptance 4, L-17…21). Now it stands under the button until the next click. */
+function FooterAction({ action }: { action: RecordOverlayAction }) {
+  const [hint, setHint] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setHint(null); setBusy(true);
+    try {
+      const r = await action.onClick();
+      if (typeof r === 'string' && r.trim()) setHint(r);
+    } catch (e) {
+      setHint(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <Button className="w-full" onClick={() => void run()} disabled={busy}>{action.label}</Button>
+      {hint && <p role="alert" className="text-sm text-destructive" data-overlay-hint="">{hint}</p>}
+    </div>
+  );
+}
+
 function isFooterAction(f: RecordOverlayFooter): f is RecordOverlayAction {
   return (
     typeof f === 'object' && f !== null && !Array.isArray(f) &&
@@ -718,7 +746,7 @@ export function RecordOverlay({
 
   // footer is shape-tolerant — normalize the action object ONCE, here.
   const footerNode: ReactNode = footer != null && isFooterAction(footer)
-    ? <Button className="w-full" onClick={footer.onClick}>{footer.label}</Button>
+    ? <FooterAction action={footer} />
     : (footer as ReactNode);
 
   // Scroll-reset on stack navigation: the Host keeps ONE shell mounted while
@@ -893,8 +921,8 @@ export function RecordTimeline({ items, empty = L().timelineEmpty, renderItem, c
         return (
           <li key={it.id ?? idx} className="flex gap-4">
             <div className="shrink-0 flex flex-col items-center">
-              <div className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center text-[#2563eb]">
-                {Icon ? <Icon size={16} stroke={1.75} /> : <span className="h-2 w-2 rounded-full bg-[#2563eb]" />}
+              <div className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center text-info">
+                {Icon ? <Icon size={16} stroke={1.75} /> : <span className="h-2 w-2 rounded-full bg-info" />}
               </div>
               {idx !== items.length - 1 && <div className="flex-1 w-px bg-border mt-1" />}
             </div>

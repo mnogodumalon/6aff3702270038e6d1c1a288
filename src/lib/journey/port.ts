@@ -18,6 +18,9 @@ export interface JourneyRecord {
   id: string;
   fields: Record<string, unknown>;
   createdAt: string | null;
+  /** EF-50, platform variant b: the public door handed the submission's key out with the
+   *  create — the page keeps it instead of its own (`own.adopt(ids, rec.recordKey ?? key)`). */
+  recordKey?: string | null;
 }
 
 /** What a door may be asked for beyond "everything". Every field is optional
@@ -56,6 +59,22 @@ export interface JourneyPort {
   ref(appId: string, recordId: string): string;
 }
 
+/** The READING half of a door — what a flow page gets from its generated hook
+ *  (`flow.port`): list, count, get. It has no `create` and no `update`, so a page
+ *  that composes a hook cannot write past the hook's submit plan: `flow.port.create`
+ *  is a TypeScript error. Every reader of the layer (useLiveList, useRecordCount,
+ *  useOccupancy, freshRef, freshFlag) takes this; a full JourneyPort is one too. */
+export type ReadPort = Pick<JourneyPort, 'door' | 'list' | 'count' | 'get'>;
+
+export function readOnly(port: JourneyPort): ReadPort {
+  return {
+    door: port.door,
+    list: (entity, opts) => port.list(entity, opts),
+    count: (entity, opts) => port.count(entity, opts),
+    get: (entity, id) => port.get(entity, id),
+  };
+}
+
 /** The internal door: change an existing record with the same payload rules
  *  as `create` (plain ids in, the door shapes the references). Two live flows
  *  bypassed the port for this — the generated service's update method plus a
@@ -73,6 +92,14 @@ export class JourneyPortError extends Error {
     super(message);
     this.name = 'JourneyPortError';
   }
+}
+
+/** F3: a list the door could not hand out WHOLE (`IncompleteListError` of the public port) — the platform
+ *  answers one page at a time and the page could not be sure it read the last one. A page that counts
+ *  (places, taken slots, votes, occupancy) must never count from such a read: it says it cannot check
+ *  safely and does not send. Never the offline way — reading again gives the same. */
+export function isIncompleteList(e: unknown): boolean {
+  return e instanceof Error && e.name === 'IncompleteListError';
 }
 
 const RECORD_ID_RE = /^[a-f0-9]{24}$/i;

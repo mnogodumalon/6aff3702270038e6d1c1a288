@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   IconWorld, IconCheck, IconLink, IconExternalLink, IconLoader2, IconAlertTriangle,
-  IconAdjustments, IconEye, IconTicket, IconPencil, IconTrash, IconPlus,
+  IconAdjustments, IconEye, IconTicket, IconPencil, IconTrash, IconPlus, IconQrcode,
 } from '@tabler/icons-react';
 import { PageShell } from '@/components/PageShell';
 import { Button } from '@/components/ui/button';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
+import { DoorsError, ensureAllDoors, reconcileDoors } from '@/lib/publicDoors';
 import {
   listPublicPages, setPublished, getShareLinks,
   type PublicPageSummary, type ShareLink,
@@ -18,6 +19,7 @@ import { JobStateBadge, JobStateRow } from '@/components/PageJobStatus';
 import { usePageJobs } from '@/hooks/usePageJobs';
 import { dismissPageJob, type PageOp, type PageJobRecord } from '@/lib/pageJobs';
 import { t } from '@/i18n';
+import { QrCode, qrSvgString } from '@/components/widgets/QrCode';
 
 // Owner-facing management of the dashboard's public pages. Same-origin fetch
 // to /claude carries the LA session automatically. Anonymous visitors never
@@ -63,6 +65,9 @@ export default function PublicPagesAdmin() {
   // bare URL, so the owner picks the record here and copies THAT link.
   const [linksSlug, setLinksSlug] = useState<string | null>(null);
   const [links, setLinks] = useState<ShareLink[]>([]);
+  const [linksDoor, setLinksDoor] = useState(false);          // EF-51: the page has a pair of doors per record
+  const [doorsBusy, setDoorsBusy] = useState(false);
+  const [doorsNote, setDoorsNote] = useState<string | null>(null);
   // Agent jobs: a new page from a prompt, a change to an existing one, a removal.
   const [job, setJob] = useState<{ op: PageOp; target?: PageJobTarget; initialPrompt?: string } | null>(null);
   const { jobs, refresh: refreshJobs } = usePageJobs('public');
@@ -75,6 +80,18 @@ export default function PublicPagesAdmin() {
   };
   const [linksLoading, setLinksLoading] = useState(false);
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
+  // The QR of a link (S-7): a poster, a beamer, a flyer — scanning beats typing
+  // ~110 characters. One dialog for the page's own link and for a per-record link.
+  const [qr, setQr] = useState<{ url: string; label: string; file: string } | null>(null);
+  const downloadQr = () => {
+    if (!qr) return;
+    const blob = new Blob([qrSvgString(qr.url, { margin: 4 })], { type: 'image/svg+xml' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `qr-${qr.file}.svg`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   const load = async () => {
     try {
@@ -117,7 +134,12 @@ export default function PublicPagesAdmin() {
     setLinksSlug(slug);
     setLinksLoading(true);
     try {
-      setLinks((await getShareLinks(slug)).links);
+      const got = await getShareLinks(slug);
+      setLinks(got.links);
+      setLinksDoor(Boolean(got.door_per_record));
+      // EF-56: opening the links is the moment doors of records deleted on the platform go
+      // (no cascade there) — only this page's own doors; a failure here never hides the links
+      if (got.door_per_record) void reconcileDoors(slug).catch(() => {});
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -201,6 +223,7 @@ export default function PublicPagesAdmin() {
                 </div>
                 <span className={`text-xs ${page.published ? 'text-primary' : 'text-muted-foreground'}`}>
                   {page.published ? t('ppa_status_published') : t('ppa_status_draft')}
+                  {!page.published && page.republish ? <span className="ml-2 text-destructive">{t('ppa_republish')}</span> : null}
                 </span>
               </div>
 
@@ -211,7 +234,8 @@ export default function PublicPagesAdmin() {
                   point would hand out broken links. Copying, however, stays
                   published-only — a draft link is worthless to a visitor. */}
               <div className="flex items-center gap-1 shrink-0">
-                <a
+                {/* EF-57: a page reached only through a record's own link has no usable bare link */}
+                {page.door_only && page.published ? null : <a
                   href={page.share_url}
                   target="_blank"
                   rel="noreferrer"
@@ -222,8 +246,10 @@ export default function PublicPagesAdmin() {
                   {page.published
                     ? <IconExternalLink size={18} stroke={1.5} />
                     : <IconEye size={18} stroke={1.5} />}
-                </a>
-                {page.published ? (
+                </a>}
+                {/* 08.12.2026 (G5 live): a page opened per record has no usable bare link either — copying it handed the
+                    owner „Dieser Link ist unvollständig“; its links are the per-record ones (ticket button) */}
+                {page.door_only || page.link_param ? null : page.published ? (
                   <button
                     type="button"
                     title={copiedSlug === page.slug ? t('ppa_copied') : t('ppa_copy')}
@@ -232,6 +258,17 @@ export default function PublicPagesAdmin() {
                     className="p-2 rounded-xl text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
                   >
                     {copiedSlug === page.slug ? <IconCheck size={18} stroke={1.5} /> : <IconLink size={18} stroke={1.5} />}
+                  </button>
+                ) : null}
+                {page.published && !page.link_param ? (
+                  <button
+                    type="button"
+                    title={t('ppa_qr')}
+                    aria-label={t('ppa_qr')}
+                    onClick={() => setQr({ url: page.share_url, label: page.title, file: page.slug })}
+                    className="p-2 rounded-xl text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
+                  >
+                    <IconQrcode size={18} stroke={1.5} />
                   </button>
                 ) : null}
               </div>
@@ -318,7 +355,7 @@ export default function PublicPagesAdmin() {
           </DialogHeader>
           <div className="space-y-3 text-sm">
             {confirmPage?.link_param ? (
-              <p className="rounded-md bg-muted px-3 py-2 text-muted-foreground">{t('ppa_link_param_note')}</p>
+              <p className="rounded-md bg-muted px-3 py-2 text-muted-foreground">{t(confirmPage.door_only ? 'ppa_link_param_note_door' : 'ppa_link_param_note')}</p>
             ) : null}
             {caps.submit.map((line, i) => (
               <p key={`s${i}`}><span className="font-medium">{t('ppa_can_do')}</span> {t('ppa_can_submit')} <span className="text-muted-foreground">({line})</span></p>
@@ -358,11 +395,14 @@ export default function PublicPagesAdmin() {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">{link.label}</div>
+                    {linksDoor && link.door === false && (
+                      <div className="truncate text-xs text-muted-foreground">{link.usable === false ? t('ppa_link_unusable') : t('ppa_link_no_door')}</div>
+                    )}
                     {link.secondary ? (
                       <div className="truncate text-xs text-muted-foreground">{link.secondary}</div>
                     ) : null}
                   </div>
-                  <a
+                  {link.usable === false ? null : <><a
                     href={link.url}
                     target="_blank"
                     rel="noreferrer"
@@ -374,6 +414,15 @@ export default function PublicPagesAdmin() {
                   </a>
                   <button
                     type="button"
+                    title={t('ppa_qr')}
+                    aria-label={t('ppa_qr')}
+                    onClick={() => setQr({ url: link.url, label: link.label, file: `${linksSlug ?? 'seite'}-${link.record_id}` })}
+                    className="shrink-0 p-2 rounded-xl text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
+                  >
+                    <IconQrcode size={16} stroke={1.5} />
+                  </button>
+                  <button
+                    type="button"
                     title={copiedLink === link.record_id ? t('ppa_copied') : t('ppa_copy')}
                     aria-label={t('ppa_copy')}
                     onClick={() => copyLink(link)}
@@ -382,12 +431,51 @@ export default function PublicPagesAdmin() {
                     {copiedLink === link.record_id
                       ? <IconCheck size={16} stroke={1.5} />
                       : <IconLink size={16} stroke={1.5} />}
-                  </button>
+                  </button></>}
                 </div>
               ))}
             </div>
           )}
+          {linksDoor && (
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" disabled={doorsBusy} onClick={async () => {
+                if (!linksSlug) return;
+                setDoorsBusy(true);
+                setDoorsNote(null);
+                try {
+                  const r = await ensureAllDoors(linksSlug);
+                  setDoorsNote(t('ppa_doors_done').replace('{created}', String(r.created)).replace('{kept}', String(r.kept)).replace('{failed}', String(r.failed.length)));
+                  await openLinks(linksSlug);
+                } catch (e) {
+                  console.error('[doors]', e);
+                  setDoorsNote(e instanceof DoorsError && e.status >= 500 ? t('door_unreadable') : (e instanceof Error ? e.message : String(e)));
+                } finally {
+                  setDoorsBusy(false);
+                }
+              }}>{t('ppa_doors_all')}</Button>
+              {doorsNote && <span role="status" className="text-xs text-muted-foreground">{doorsNote}</span>}
+            </div>
+          )}
           <p className="pt-2 text-xs text-muted-foreground">{t('ppa_links_hint')}</p>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!qr} onOpenChange={v => !v && setQr(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('ppa_qr_title')}</DialogTitle>
+            <DialogDescription>{qr?.label}</DialogDescription>
+          </DialogHeader>
+          {qr ? (
+            <div className="flex flex-col items-center gap-3">
+              <QrCode value={qr.url} size={240} title={qr.label} />
+              <p className="break-all text-center text-xs text-muted-foreground">{qr.url}</p>
+            </div>
+          ) : null}
+          <p className="text-xs text-muted-foreground">{t('ppa_qr_intro')}</p>
+          <DialogFooter>
+            <Button variant="outline" onClick={downloadQr}>{t('ppa_qr_download')}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </PageShell>

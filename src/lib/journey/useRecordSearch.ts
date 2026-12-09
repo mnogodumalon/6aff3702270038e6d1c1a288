@@ -19,12 +19,13 @@
  * and EntitySelectStep searches it client-side. The step's FORM adapts either
  * way — that is resolveSelectMode's job, not this hook's.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { JourneyPort, JourneyRecord } from './port';
 import { FIELD_RULES, displayNameOf, type EntityKey, type StringFieldKey } from './rules';
 import { SERVER_SEARCH_FROM, SEARCH_PAGE_SIZE } from './selectMode';
 import { recordIdOf, rememberRecordLabel } from './recordLabels';
 import { takenIdsFrom, takenRuleOf } from './occupancy';
+import { reportReadFailure } from './readFailures';
 import { t } from '@/i18n';
 import { Sentry } from '@/lib/sentry';
 
@@ -81,6 +82,12 @@ export interface RecordSearchOptions<T extends SelectItemLike, E extends EntityK
    *  a picker never offers a booked slot. Set it where the owner works on
    *  the taken ones themselves. */
   includeTaken?: boolean;
+  /** `'<entity>.<field>'` the picked id is WRITTEN to. „Taken“ is a property of that
+   *  write, not of the list: a slot is left out only when this pick claims it
+   *  (`buchungen.slot`), never for a pick that sets another field (EF-48, Doodle KB 8:
+   *  the „finalen Termin“ picker hid every date somebody had answered). Without a
+   *  claim the taken records are left out as before. */
+  claim?: string;
 }
 
 export interface RecordSearch<T extends SelectItemLike> {
@@ -139,7 +146,7 @@ export function useRecordSearch<E extends EntityKey, T extends SelectItemLike>(
   entity: E,
   options: RecordSearchOptions<T, E>,
 ): RecordSearch<T> {
-  const { searchFields, toItem, orderby, filter, where, loadAllUpTo = SERVER_SEARCH_FROM, pageSize = SEARCH_PAGE_SIZE, includeTaken = false } = options;
+  const { searchFields, toItem, orderby, filter, where, loadAllUpTo = SERVER_SEARCH_FROM, pageSize = SEARCH_PAGE_SIZE, includeTaken = false, claim } = options;
   const [items, setItems] = useState<T[]>([]);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [serverSearch, setServerSearch] = useState(false);
@@ -188,14 +195,15 @@ export function useRecordSearch<E extends EntityKey, T extends SelectItemLike>(
   // field; a door that cannot read it (no grant endpoint) changes nothing.
   const taken = useRef<Set<string>>(new Set());
   const loadTaken = useCallback(async () => {
-    const rule = includeTaken ? undefined : takenRuleOf(entity);
-    if (!rule) return;
+    const found = includeTaken ? undefined : takenRuleOf(entity);
+    const rule = found && (!claim || claim === `${found.entity}.${found.field}`) ? found : undefined;
+    if (!rule) { taken.current = new Set(); return; }
     try {
-      taken.current = takenIdsFrom(rule, await port.list(rule.entity, { fields: [rule.field] }));
+      taken.current = takenIdsFrom(rule, await port.list(rule.entity, { fields: rule.statusField ? [rule.field, rule.statusField] : [rule.field] }));
     } catch (e) {
       console.warn(`useRecordSearch: could not read '${rule.entity}.${rule.field}' — taken '${entity}' records stay listed:`, e);
     }
-  }, [port, entity, includeTaken]);
+  }, [port, entity, includeTaken, claim]);
   const keep = (rows: JourneyRecord[]) => {
     const free = taken.current.size ? rows.filter(r => !taken.current.has(r.id)) : rows;
     return whereRef.current ? free.filter(whereRef.current) : free;
@@ -345,6 +353,11 @@ export function useRecordSearch<E extends EntityKey, T extends SelectItemLike>(
   }, [remember]);
 
   const filtered = Boolean(filter) || typeof where === 'function';
+  // a pick that could not load is no empty list (EF-18: a 502 on the picks, the merge step read
+  // „keine Feedbacks“ and „Bestätigen“ stayed enabled)
+  const searchId = useId();
+  useEffect(() => { reportReadFailure(searchId, error ? String(entity) : null); }, [searchId, error, entity]);
+  useEffect(() => () => reportReadFailure(searchId, null), [searchId]);
   const loaded = useMemo(
     () => items.map(i => records.current.get(i.id)).filter((r): r is JourneyRecord => r !== undefined),
     [items],

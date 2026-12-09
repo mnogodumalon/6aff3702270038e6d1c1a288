@@ -5,6 +5,8 @@
 // session (and the beta-routing cookie) automatically. Klar resolves the
 // session to the owner's API key server-side; no key handling here.
 
+import { notifyDataChanged } from '@/lib/pageJobs';
+
 const APPGROUP_ID = '6aff3702270038e6d1c1a288';
 const BASE = '/claude/public-pages';
 
@@ -47,7 +49,11 @@ export interface PublicPageSummary {
   title: string;
   description: string;
   published: boolean;
+  /** The page was live and went back to draft because its rights changed (PV-11). */
+  republish?: { at: string; reason: string } | null;
   share_url: string;
+  /** EF-57: the page is reached only through a record's own link — the bare page link opens nothing. */
+  door_only?: boolean;
   fields: PublicPageField[];
   endpoints?: PublicPageEndpoint[];
   link_param?: PublicPageLinkParam | null;
@@ -58,6 +64,10 @@ export interface ShareLink {
   label: string;
   secondary: string;
   url: string;
+  /** EF-51: the link carries the record's own doors (false: the page-wide link, no doors yet). */
+  door?: boolean;
+  /** EF-57: false — this record has no working link yet (door-only page, no doors): „Links für alle anlegen“. */
+  usable?: boolean;
 }
 
 async function readError(res: Response): Promise<string> {
@@ -100,7 +110,9 @@ async function patchPage(slug: string, body: Record<string, unknown>): Promise<P
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(await readError(res));
-  return res.json();
+  const page = await res.json();
+  notifyDataChanged();
+  return page;
 }
 
 /** The owner's field policy — see the backend's normalize_policy. */
@@ -207,7 +219,9 @@ export async function updatePolicy(slug: string, policy: PagePolicy): Promise<Po
     },
   );
   if (!res.ok) throw new Error(await readError(res));
-  return res.json();
+  const catalog = await res.json();
+  notifyDataChanged();
+  return catalog;
 }
 
 export interface FieldCatalogEntry {
@@ -233,7 +247,7 @@ export interface FieldCatalog {
  *  have to know which entity feeds which page. */
 export async function getShareLinks(
   slug: string,
-): Promise<{ param: string | null; entity?: string; links: ShareLink[] }> {
+): Promise<{ param: string | null; entity?: string; links: ShareLink[]; door_per_record?: boolean; door_only?: boolean }> {
   const res = await fetch(
     `${BASE}/${encodeURIComponent(APPGROUP_ID)}/${encodeURIComponent(slug)}/links`,
     { credentials: 'include', headers: { Accept: 'application/json' } },

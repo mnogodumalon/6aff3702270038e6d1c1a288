@@ -14,7 +14,7 @@ index.css is pre-generated with the shared design system. Do NOT edit it.
 src/config/ai-features.ts is editable — set AI_PHOTO_SCAN['Entity'] = true to enable photo scan in dialogs.
 NEVER use Bash cat/echo/heredoc for file operations — always use Read/Write/Edit tools.
 
-Generated 154 scaffold files:
+Generated 206 scaffold files:
   - src/App.tsx
   - src/i18n/index.ts
   - src/i18n/common.ts
@@ -23,8 +23,7 @@ Generated 154 scaffold files:
   - src/components/Layout.tsx
   - src/types/la-widgets.d.ts
   - src/components/PageShell.tsx
-  - src/components/ActionsSidebar.tsx
-  - src/pages/DashboardOverview.tsx
+  - src/pages/WorkbenchPage.tsx
   - src/pages/DashboardReady.tsx
   - src/components/DashboardStates.tsx
   - src/components/ConfirmDialog.tsx
@@ -42,6 +41,7 @@ Generated 154 scaffold files:
   - scripts/check-components.mjs
   - scripts/check-public.mjs
   - scripts/check-hooks.mjs
+  - scripts/check-all.mjs
   - scripts/check-intents.mjs
   - scripts/check-plan.mjs
   - scripts/wire-intent.mjs
@@ -54,8 +54,6 @@ Generated 154 scaffold files:
   - src/components/DatePicker.tsx
   - .placeholder-tasks.json
   - src/config/form-enhancements/types.ts
-  - src/config/form-enhancements/Hotels.ts
-  - src/config/form-enhancements/Hotelpraeferenzen.ts
   - scripts/parse-formulas.mjs
   - scripts/apply-placeholders.mjs
   - src/config/intents.ts
@@ -74,12 +72,19 @@ Generated 154 scaffold files:
   - src/components/blocks/SuccessStep.tsx
   - src/components/blocks/StepNav.tsx
   - src/components/blocks/ChoiceGroup.tsx
+  - src/components/blocks/ChoiceChecks.tsx
   - src/components/blocks/FieldErrorSummary.tsx
   - src/components/blocks/Field.tsx
   - src/components/blocks/Bound.tsx
   - src/components/blocks/InlineCreate.tsx
   - src/components/blocks/FileField.tsx
+  - src/components/blocks/GeoField.tsx
   - src/components/blocks/ListEntries.tsx
+  - src/components/blocks/SuggestionPicker.tsx
+  - src/components/blocks/LoadProblem.tsx
+  - src/components/blocks/ViewTextEditor.tsx
+  - src/components/blocks/SubmissionLinkBox.tsx
+  - src/components/blocks/OptionVote.tsx
   - src/lib/journey/policy.ts
   - src/lib/journey/usePolicy.ts
   - src/lib/journey/intentPolicy.ts
@@ -96,33 +101,72 @@ Generated 154 scaffold files:
   - src/lib/journey/upload.ts
   - src/lib/journey/useOccupancy.ts
   - src/lib/journey/useRecordCount.ts
+  - src/lib/journey/readFailures.ts
+  - src/lib/journey/exclusive.ts
+  - src/lib/journey/useLiveList.ts
+  - src/lib/journey/visitorKey.ts
+  - src/lib/journey/ownSubmissions.ts
   - src/lib/journey/useRecordSearch.ts
   - src/lib/journey/useStepForm.ts
   - src/lib/journey/useJourneySubmit.ts
   - src/lib/journey/summary.ts
+  - src/lib/journey/suggestions.ts
+  - src/lib/journey/ranking.ts
+  - src/lib/journey/submissions.ts
+  - src/lib/journey/useOptionVote.ts
+  - src/lib/journey/useChildList.ts
+  - src/lib/journey/useEntrySections.ts
+  - src/lib/journey/usePublicEntry.ts
+  - src/lib/journey/usePublicList.ts
   - src/lib/journey/index.ts
   - src/lib/journey/publicPort.ts
+  - src/lib/journey/usePublicPage.ts
+  - src/lib/journey/pageFrame.ts
+  - src/lib/journey/usePageSend.ts
   - src/lib/journey/publicColumn.ts
+  - src/lib/journey/publicSend.ts
   - src/lib/journey/rules.ts
+  - src/lib/journey/votes.ts
   - src/lib/journey/messages.ts
   - src/services/journeyPort.ts
   - src/config/journey.ts
   - src/config/plan.ts
-  - src/lib/journey/flows/HotelpraeferenzAbgeben.ts
+  - src/config/device.ts
+  - src/components/public/DesignedDisplay.tsx
+  - src/lib/journey/displayOrder.ts
+  - src/lib/journey/refNames.ts
+  - src/config/designs.ts
+  - src/config/pages.ts
+  - src/lib/journey/pageSpec.ts
+  - src/lib/journey/useCounters.ts
+  - src/config/entries.ts
+  - src/components/public/DesignedVote.tsx
+  - src/components/public/DesignedEntry.tsx
+  - src/components/public/DesignedList.tsx
+  - src/components/public/DesignedPage.tsx
+  - src/components/public/CustomSlot.tsx
+  - src/components/public/custom/index.ts
+  - src/config/lists.ts
+  - src/pages/public/designed/index.ts
+  - _public/planned.json
   - scripts/check-journey.mjs
   - scripts/render-smoke.mjs
+  - scripts/probe-block.mjs
+  - src/lib/consent.ts
   - src/index.css
   - src/lib/origin.ts
+  - src/lib/colorScheme.ts
   - src/lib/permissions.ts
+  - src/components/ToolButton.tsx
   - src/lib/sentry.ts
   - src/lib/stale-bundle.ts
   - src/lib/ai.ts
   - src/components/VersionCheck.tsx
   - src/components/AttachmentsSection.tsx
-  - src/config/ai-features.ts
   - src/lib/formatters.ts
   - src/lib/polish.ts
   - src/hooks/useDashboardData.ts
+  - src/hooks/useLiveRecords.ts
   - src/lib/publicClient.ts
   - src/pages/public/PublicFormPage.tsx
   - src/pages/public/registry.tsx
@@ -136,6 +180,7 @@ Generated 154 scaffold files:
   - src/pages/IntentFields.tsx
   - src/components/IntentPolicyLoader.tsx
   - src/lib/pageJobs.ts
+  - src/lib/publicDoors.ts
   - src/components/PageJobDialog.tsx
   - src/pages/IntentsAdmin.tsx
   - src/lib/appMap.ts
@@ -161,6 +206,11 @@ Generated 154 scaffold files:
   - src/components/widgets/MapWidget.example.tsx
   - src/components/widgets/ChartWidget.tsx
   - src/components/widgets/ChartWidget.example.tsx
+  - src/components/widgets/QrCode.tsx
+  - src/components/widgets/QrCode.example.tsx
+  - src/components/widgets/PublicPageQr.tsx
+  - src/components/widgets/SubmissionEditLink.tsx
+  - src/components/widgets/RecordDoorLink.tsx
   - tsconfig.app.json
   - src/components/dialogs/HotelsDialog.tsx
   - src/components/details/HotelsDetails.tsx
@@ -169,6 +219,8 @@ Generated 154 scaffold files:
   - src/components/EntityCrud.tsx
   - src/types/leaflet-plugins.d.ts
   - .lane-context.md
+  - src/theme/custom-colors.css
+  - scripts/check-scheme.mjs
 
 ## The enrich() output contract
 
@@ -355,7 +407,7 @@ contracts; Read one only if the contract below is insufficient.
  * WorkList — the aside ACTION list (not a link list).
  *
  * Anatomy it owns, so it cannot degrade between builds:
- *   · every row opens the record's detail (→ <RecordOverlay>) via `onItemClick`
+ *   · every row opens the record's detail (→ `crud.<entity>.openDetail(record)`) via `onItemClick`
  *   · the trailing quick-action performs the workflow's NEXT STEP (advance the
  *     status, confirm, check-out) — wired as role="button" with stopPropagation,
  *     never a nested <button>
@@ -375,7 +427,7 @@ contracts; Read one only if the contract below is insufficient.
  *                     <span className="text-muted-foreground"> · {formatDate(r.fields.faellig)}</span></>,
  *       action: { label: '✓ Weiter', onClick: () => advance(r) },   // same shared helper as board + overlay
  *     }))}
- *     onItemClick={id => overlay.replace({ id })}
+ *     onItemClick={id => { const r = faellige.find(x => x.record_id === id); if (r) crud.auftraege.openDetail(r); }}
  *     empty={{ text: 'Alles im Zeitplan — nächster Termin Di 11:00', action: { label: 'Neuer Auftrag', onClick: openCreate } }}
  *   />
  */

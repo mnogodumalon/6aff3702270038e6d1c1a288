@@ -1,11 +1,15 @@
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
-import { DatePicker } from '@/components/DatePicker';
+// Lazy: the DatePicker (calendar, popover, date-fns locales — ~140 KB) loads only
+// where a date field renders; a public page without one never pays for it (P-3).
+const DatePicker = lazy(() => import('@/components/DatePicker').then(m => ({ default: m.DatePicker })));
 import { ChoiceGroup } from '@/components/blocks/ChoiceGroup';
+import { ChoiceChecks } from '@/components/blocks/ChoiceChecks';
 import { FileField } from '@/components/blocks/FileField';
+import { GeoField } from '@/components/blocks/GeoField';
 import { Field, useEnclosingField } from '@/components/blocks/Field';
 import { labelOf, type FieldKind } from '@/lib/journey/rules';
 import type { StepForm } from '@/lib/journey/useStepForm';
@@ -13,9 +17,10 @@ import type { StepForm } from '@/lib/journey/useStepForm';
 /**
  * Bound — ONE labelled form control for ONE field, the control chosen from the
  * field's rule: text/email/tel/url/number → Input, textarea → Textarea,
- * date/datetime → DatePicker, lookup → ChoiceGroup pills, bool → Checkbox.
+ * date/datetime → DatePicker, lookup → ChoiceGroup pills, multiple choice → ChoiceChecks, bool → Checkbox,
+ * file → FileField, geo → GeoField (position or address).
  * Label, required mark, hint and error come from <Field>; the binding
- * (`f.field/number/date/choice/checkbox`) from the form.
+ * (`f.field/number/date/choice/checkbox/file/geo`) from the form.
  *
  *   <Bound form={f} name="ausgabedatum" />
  *   <Bound form={f} name="notizen" rows={4} placeholder={tx('Optional')} />
@@ -33,7 +38,7 @@ import type { StepForm } from '@/lib/journey/useStepForm';
  * <Field name="x"><Bound name="x" /></Field> is harmless: Bound sees the
  * enclosing Field (context) and renders only the control. One label, always.
  */
-export type BoundControl = 'input' | 'textarea' | 'date' | 'choice' | 'checkbox' | 'file';
+export type BoundControl = 'input' | 'textarea' | 'date' | 'choice' | 'choices' | 'checkbox' | 'file' | 'geo';
 
 export interface BoundProps {
   form: StepForm;
@@ -58,8 +63,10 @@ export function controlFor(kind: FieldKind | undefined): BoundControl {
     case 'date':
     case 'datetime': return 'date';
     case 'lookup': return 'choice';
+    case 'multilookup': return 'choices';
     case 'bool': return 'checkbox';
     case 'file': return 'file';
+    case 'geo': return 'geo';
     default: return 'input';
   }
 }
@@ -75,10 +82,11 @@ export function Bound({ form, name, label, hint, placeholder, rows = 3, allowCle
     // The checkbox carries its own visible text; the Field label stays for screen readers.
     const cb = form.checkbox(name);
     const box = (
-      <div className="flex items-center gap-2 pt-1">
+      // the box sits inside its label: the whole 44-px row is the target (a 16-px box alone is no thumb target)
+      <Label htmlFor={cb.id} className="flex min-h-11 cursor-pointer items-center gap-2 font-normal">
         <Checkbox {...cb} />
-        <Label htmlFor={cb.id} className="font-normal">{label ?? labelOf(form.entity, name)}</Label>
-      </div>
+        <span>{label ?? labelOf(form.entity, name)}</span>
+      </Label>
     );
     if (enclosed) return box;
     return (
@@ -94,16 +102,26 @@ export function Bound({ form, name, label, hint, placeholder, rows = 3, allowCle
       node = <Textarea {...form.field(name)} rows={rows} placeholder={placeholder} />;
       break;
     case 'date':
-      node = <DatePicker {...form.date(name)} placeholder={placeholder} />;
+      node = (
+        <Suspense fallback={<Input id={form.fieldId(name)} placeholder={placeholder} disabled />}>
+          <DatePicker {...form.date(name)} placeholder={placeholder} />
+        </Suspense>
+      );
       break;
     case 'choice':
       node = <ChoiceGroup {...form.choice(name)} allowClear={allowClear} />;
       break;
+    case 'choices':
+      node = <ChoiceChecks {...form.records(name)} options={form.choice(name).options} />;
+      break;
     case 'file':
       node = <FileField {...form.file(name)} />;
       break;
+    case 'geo':
+      node = <GeoField {...form.geo(name)} />;
+      break;
     default:
-      node = <Input {...(rule?.kind === 'number' ? form.number(name) : form.field(name))} placeholder={placeholder} />;
+      node = <Input {...(rule?.kind === 'number' ? form.number(name) : form.field(name))} placeholder={placeholder} className="max-sm:h-11" />;
   }
   if (enclosed) return node;
   return (

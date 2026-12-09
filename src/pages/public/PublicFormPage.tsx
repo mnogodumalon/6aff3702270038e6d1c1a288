@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
-import { IconEye, IconLoader2 } from '@tabler/icons-react';
+import { IconLoader2 } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -8,18 +8,18 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DatePicker } from '@/components/DatePicker';
-import { AddressAutocomplete } from '@/components/AddressAutocomplete';
 import { AvailabilityRangePicker, rangeIsFree } from '@/components/blocks/AvailabilityRangePicker';
 import { ChoiceGroup } from '@/components/blocks/ChoiceGroup';
 import { FileField } from '@/components/blocks/FileField';
+import { GeoField } from '@/components/blocks/GeoField';
 import { FieldErrorSummary } from '@/components/blocks/FieldErrorSummary';
 import { SuccessStep } from '@/components/blocks/SuccessStep';
+import { PublicShell } from '@/components/PublicShell';
 // Feldlabels/Options folgen der Besucher-Browsersprache über das Bundle;
 // das Config-Label bleibt der Fallback (Alt-Seiten, fremde Apps).
 import { t, fieldLabelByAppId, lookupLabelByAppId } from '@/i18n';
 import {
   loadPublicPagesConfig,
-  isPreviewMode,
   prepareChallenge,
   listPublicRecords,
   PageUnavailableError,
@@ -42,6 +42,7 @@ import {
 } from '@/lib/journey';
 import { createPublicPort } from '@/lib/journey/publicPort';
 import { requiredMessage } from '@/lib/journey/messages';
+import { displayPart } from '@/lib/journey/rules';
 
 // Public form page — the anonymous side of "Öffentliche Formulare".
 //
@@ -221,25 +222,7 @@ function FieldInput({ field, appId, form, smallLookup, refOptions, refLoading, o
     );
   }
 
-  if (ft === 'geo') {
-    const geo = form.values[key] as { lat: number; long: number; info?: string } | undefined;
-    return (
-      <div className="space-y-2">
-        <AddressAutocomplete
-          placeholder={t('pf_address_placeholder')}
-          onSelect={r => form.set(key, { lat: r.lat, long: r.long, info: r.label })}
-        />
-        {geo ? (
-          <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-            <span className="truncate">{geo.info ?? `${geo.lat}, ${geo.long}`}</span>
-            <button type="button" className="underline shrink-0" onClick={() => form.set(key, undefined)}>
-              {t('pf_remove_text')}
-            </button>
-          </div>
-        ) : null}
-      </div>
-    );
-  }
+  if (ft === 'geo') return <GeoField {...form.geo(key)} />;
 
   // string/text · email · tel · url → the binding sets type/inputMode/autoComplete.
   return <Input {...form.field(key)} placeholder="" />;
@@ -333,7 +316,7 @@ export default function PublicFormPage() {
             const records = await listPublicRecords(cfg, pg, { appId: f.target_app_id!, limit: 500 });
             loaded[f.key] = Object.entries(records).map(([id, rec]) => ({
               id: rec.id ?? id,
-              label: String((f.display_field && rec.fields[f.display_field]) ?? id),
+              label: (f.display_field ? displayPart(rec.fields[f.display_field]) : '') || id,
             }));
             // The summary and the success facts show names, not ids.
             for (const opt of loaded[f.key]) form.remember(opt.id, opt.label);
@@ -411,67 +394,40 @@ export default function PublicFormPage() {
     return t('pf_error_generic_text');
   })();
 
-  // Same chrome as PublicShell (bespoke pages) — keep the two in sync.
-  const shell = (children: ReactNode) => (
-    <div className="min-h-screen bg-background flex flex-col">
-      {isPreviewMode() ? (
-        <div className="sticky top-0 z-50 flex items-center justify-center gap-2 bg-amber-500 px-4 py-1.5 text-center text-xs font-medium text-white">
-          <IconEye size={14} stroke={1.5} className="shrink-0" />
-          <span>{t('ps_preview_banner')}</span>
-        </div>
-      ) : null}
-      <main className="flex-1 w-full max-w-[640px] mx-auto px-4 py-8 sm:py-12">{children}</main>
-      <footer className="py-4 text-center text-xs text-muted-foreground">
-        {t('pf_powered_by_text')}
-      </footer>
-    </div>
-  );
-
   if (status === 'loading') {
-    return shell(
-      <div className="flex justify-center pt-16">
-        <IconLoader2 size={28} stroke={1.5} className="animate-spin text-muted-foreground" />
-      </div>,
-    );
+    return <PublicShell loading />;
   }
 
   if (status === 'unavailable' || !page || !config) {
-    return shell(
-      <div className="rounded-[27px] bg-card shadow-lg p-6 sm:p-8 text-center">
-        <h1 className="text-xl font-medium mb-2">{t('pf_unavailable_title')}</h1>
-        <p className="text-muted-foreground">{t('pf_unavailable_message')}</p>
-      </div>,
+    return (
+      <PublicShell>
+        <div className="text-center">
+          <h1 className="text-xl font-medium mb-2">{t('pf_unavailable_title')}</h1>
+          <p className="text-muted-foreground">{t('pf_unavailable_message')}</p>
+        </div>
+      </PublicShell>
     );
   }
 
   if (submit.result) {
-    return shell(
-      <div className="rounded-[27px] bg-card shadow-lg overflow-hidden">
-        <div className="h-2 bg-primary" aria-hidden="true" />
-        <div className="p-6 sm:p-8">
-          <SuccessStep
-            result={submit.result}
-            title={page.thank_you_title}
-            forms={[form]}
-            whatHappensNext={page.thank_you_message}
-            next={[{ label: t('pf_another_entry_text'), onClick: resetForAnotherEntry }]}
-          />
-        </div>
-      </div>,
+    return (
+      <PublicShell>
+        <SuccessStep
+          result={submit.result}
+          title={page.thank_you_title}
+          forms={[form]}
+          whatHappensNext={page.thank_you_message}
+          next={[{ label: t('pf_another_entry_text'), onClick: resetForAnotherEntry }]}
+        />
+      </PublicShell>
     );
   }
 
   const labelFor = (field: PublicFieldConfig) => fieldLabelByAppId(page.app_id, field.key) ?? field.label;
   const rendered = new Set<string>();
 
-  return shell(
-    <div className="rounded-[27px] bg-card shadow-lg overflow-hidden">
-      <div className="h-2 bg-primary" aria-hidden="true" />
-      <div className="p-6 sm:p-8">
-      <header className="mb-6 pb-5 border-b border-border">
-        <h1 className="text-2xl font-semibold">{page.title}</h1>
-        {page.description ? <p className="text-base text-muted-foreground mt-1">{page.description}</p> : null}
-      </header>
+  return (
+    <PublicShell title={page.title} description={page.description || undefined}>
       <form
         className="space-y-5"
         onSubmit={handleSubmit}
@@ -561,7 +517,6 @@ export default function PublicFormPage() {
           )}
         </Button>
       </form>
-      </div>
-    </div>,
+    </PublicShell>
   );
 }

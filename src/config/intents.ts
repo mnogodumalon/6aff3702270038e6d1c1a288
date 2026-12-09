@@ -43,7 +43,7 @@ export interface IntentLink {
 
 export const INTENTS: IntentLink[] = [
   // <custom:intents>
-  { path: '/intents/hotelpraeferenz-abgeben', label: { de: 'Hotelpräferenz abgeben', en: 'Submit hotel preference' }, icon: IconHotelService, description: 'Name eintragen und Lieblings- und Nicht-Lieblingshotels wählen' },
+  { path: '/intents/hotelpraeferenz-abgeben', label: { de: 'Hotelpräferenz abgeben', en: 'Submit hotel preference' }, icon: IconHotelService, description: { de: 'Name eintragen und Lieblings- und Nicht-Lieblingshotels wählen', en: 'Enter name and select favorite and non-favorite hotels' } },
   // </custom:intents>
 ];
 
@@ -63,5 +63,5 @@ export const INTENTS_PENDING = false;
  * pulsing "werden erstellt …" in every deployed Phase-1 bundle forever — no
  * code path redeploys Phase 1 without the flag (live 03.09.2026).
  */
-export const INTENTS_PENDING_SINCE: string | null = '2026-11-19T17:51:39+00:00';
+export const INTENTS_PENDING_SINCE: string | null = null;
 export const PENDING_MAX_MINUTES = 30;

@@ -138,3 +138,14 @@ export const PAGE_JOBS_EVENT = 'klar:page-jobs';
 export function notifyPageJobsChanged(): void {
   window.dispatchEvent(new Event(PAGE_JOBS_EVENT));
 }
+
+/**
+ * Fired on `window` after this tab changed flows or public pages (a write or a
+ * finished job): the workbench elements of the claude-service embed (sidebar
+ * rows, page lists) fetch their data again.
+ */
+export const DATA_CHANGED_EVENT = 'klar:data-changed';
+
+export function notifyDataChanged(): void {
+  window.dispatchEvent(new Event(DATA_CHANGED_EVENT));
+}

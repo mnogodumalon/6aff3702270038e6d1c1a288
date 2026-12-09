@@ -5,14 +5,23 @@ import { HashRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { locale, onLocaleChange, syncProfileLocale, t } from '@/i18n';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ErrorBusProvider } from '@/components/ErrorBus';
-import { Layout } from '@/components/Layout';
-import DashboardReady from '@/pages/DashboardReady';
-import PublicPagesAdmin from '@/pages/PublicPagesAdmin';
-import PublicPageFields from '@/pages/PublicPageFields';
-import IntentFields from '@/pages/IntentFields';
 import { IntentPolicyLoader } from '@/components/IntentPolicyLoader';
-import IntentsAdmin from '@/pages/IntentsAdmin';
-import AppMap from '@/pages/AppMap';
+import { FLOW_ENTITIES } from '@/config/plan';
+// Lazy: the dashboard's chrome and pages load only when a dashboard route is
+// opened. A visitor on #/public/:slug paid for all of it (header, drawer,
+// overview, admin pages — 1068 KB main chunk, 3,8 s on a slow phone; P-2,
+// 03.11.2026) although the public page needs none of it.
+const Layout = lazy(() => import('@/components/Layout').then(m => ({ default: m.Layout })));
+const DashboardReady = lazy(() => import('@/pages/DashboardReady'));
+const PublicPagesAdmin = lazy(() => import('@/pages/PublicPagesAdmin'));
+const PublicPageFields = lazy(() => import('@/pages/PublicPageFields'));
+const IntentFields = lazy(() => import('@/pages/IntentFields'));
+const IntentsAdmin = lazy(() => import('@/pages/IntentsAdmin'));
+const AppMap = lazy(() => import('@/pages/AppMap'));
+// Workbench sections (PLAN C2, O6): ReWe page widget + la-dock, the Klar elements come from the embeds.
+const ToolsPage = lazy(() => import('@/pages/WorkbenchPage').then(m => ({ default: m.ToolsPage })));
+const FilesPage = lazy(() => import('@/pages/WorkbenchPage').then(m => ({ default: m.FilesPage })));
+const PublicPagesPage = lazy(() => import('@/pages/WorkbenchPage').then(m => ({ default: m.PublicPagesPage })));
 // <custom:imports>
 const IntentHotelpraeferenzAbgebenPage = lazy(() => import('@/pages/intents/HotelpraeferenzAbgebenPage'));
 import { DashboardSkeleton } from '@/components/DashboardStates';
@@ -24,6 +33,18 @@ const PublicPage = lazy(() => import('@/pages/public/PublicPage'));
 
 function RouteNotFound() {
   const { pathname } = useLocation();
+  // a flow the plan has and this build did not ship (a button of the overview still points at it):
+  // say so instead of „Diese Seite gibt es nicht“ (C, 30.11.2026 — Werkstatt „Auftrag annehmen“)
+  const flowSlug = /^\/intents\/([a-z0-9-]+)\/?$/.exec(pathname)?.[1];
+  if (flowSlug && Object.prototype.hasOwnProperty.call(FLOW_ENTITIES, flowSlug)) {
+    return (
+      <div className="max-w-xl mx-auto mt-16 rounded-[27px] bg-card shadow-lg p-8 space-y-3" role="alert" data-flow-not-built={flowSlug}>
+        <h1 className="text-xl font-semibold tracking-tight">{t('nf_flow_title')}</h1>
+        <p className="text-sm text-muted-foreground">{t('nf_flow_message')}</p>
+        <a href="#/verwaltung/anwendung" className="inline-flex text-sm font-medium text-primary hover:underline">{t('nf_flow_link')}</a>
+      </div>
+    );
+  }
   return (
     <div className="max-w-xl mx-auto mt-16 rounded-[27px] bg-card shadow-lg p-8 space-y-3" role="alert">
       <h1 className="text-xl font-semibold tracking-tight">{t('nf_title')}</h1>
@@ -79,13 +100,25 @@ export default function App() {
             <LocaleGate>
             <Routes>
               <Route path="public/:slug" element={<Suspense fallback={null}><PublicPage /></Suspense>} />
-              <Route element={<Layout />}>
+              {/* Routes WITHOUT the dashboard chrome (a beamer view, a kiosk page, a print
+                  sheet): header, drawer and assistant stay away, the route still runs inside
+                  the app (locale, error boundary, Sentry). Wired by
+                  `node scripts/wire-intent.mjs --bare`, kept across updates (S-2). */}
+              {/* <custom:bare-routes> */}
+              {/* </custom:bare-routes> */}
+              <Route element={<Suspense fallback={null}><Layout /></Suspense>}>
                 <Route index element={<DashboardReady />} />
                 <Route path="verwaltung/ablaeufe" element={<IntentsAdmin />} />
                 <Route path="verwaltung/anwendung" element={<AppMap />} />
                 <Route path="verwaltung/ablaeufe/:slug/felder" element={<IntentFields />} />
                 <Route path="verwaltung/oeffentliche-seiten" element={<PublicPagesAdmin />} />
                 <Route path="verwaltung/oeffentliche-seiten/:slug/felder" element={<PublicPageFields />} />
+                <Route path="werkzeuge" element={<ToolsPage />} />
+                <Route path="werkzeuge/:appId/:identifier" element={<ToolsPage />} />
+                <Route path="werkzeuge/:appId/:identifier/:tab" element={<ToolsPage />} />
+                <Route path="dateien" element={<FilesPage />} />
+                <Route path="dateien/:appId/:identifier" element={<FilesPage />} />
+                <Route path="oeffentliche-seiten" element={<PublicPagesPage />} />
                 {/* <custom:routes> */}
                 <Route path="intents/hotelpraeferenz-abgeben" element={<Suspense fallback={<DashboardSkeleton />}><IntentHotelpraeferenzAbgebenPage /></Suspense>} />
                 {/* </custom:routes> */}

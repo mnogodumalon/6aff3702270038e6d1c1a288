@@ -45,6 +45,9 @@ export const OCCUPANCY: Partial<Record<EntityKey, OccupancyRule>> = {
 export interface TakenRule {
   entity: EntityKey;
   field: string;
+  /** F1: a taking record in one of these statuses takes nothing (a cancelled booking) */
+  statusField?: string;
+  freeKeys?: string[];
 }
 
 export const TAKEN_BY: Partial<Record<EntityKey, TakenRule>> = {

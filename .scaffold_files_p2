@@ -1,6 +1,247 @@
 # Scaffold key file contents — part 2/2.
 Same rule as .scaffold_context: these files are pre-generated; never Read the source files themselves.
 
+## src/hooks/useDashboardData.ts
+```
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import type { Hotels, Hotelpraeferenzen } from '@/types/app';
+import { LivingAppsService } from '@/services/livingAppsService';
+import { t } from '@/i18n';
+
+/** Dashboard data + the OPTIMISTIC-WRITE API.
+ *
+ *  The per-entity setters (`set<Entity>`) are exported for exactly one job:
+ *  optimistic updates on drag writes (onEventDrop / onEventResize /
+ *  onCardMove). Call the setter FIRST — the bar/card lands instantly — then
+ *  fire the PATCH in the background and call `fetchAll()` ONLY in the catch.
+ *  Never await the PATCH before updating state (the UI freezes for the full
+ *  round-trip on every drag) and never refetch after a successful write.
+ *  There is no other mechanism (no `__optimistic`, no `mutate`).
+ */
+/** Entities this hook can load — the same keys the journey layer uses. */
+export type DashboardEntity = 'hotels' | 'hotelpraeferenzen';
+
+/** Silent re-read interval from the plan (generated): visitors or tools add records. */
+const LIVE_MS = 0;
+/** The lists a tick re-reads — ONE request each; the rest waits for an event or the tab's return. */
+const LIVE_ENTITIES: string[] = [];
+/** Marks a list the tick skipped: its rows and its forbidden state stay as they are. */
+const SKIP = Symbol('skip');
+
+export interface DashboardDataOptions {
+  /** Entities this page does NOT need (picked through useRecordSearch instead).
+   *  Every flow page mounts this hook on its own route, so without `omit` a
+   *  page that searches 3.000 guests server-side would still pull all 3.000
+   *  through the side door. */
+  omit?: DashboardEntity[];
+}
+
+export function useDashboardData(options: DashboardDataOptions = {}) {
+  // A string key, not the array: an inline `omit={['gaeste']}` is a new array
+  // on every render and would restart the fetch forever.
+  const omitKey = (options.omit ?? []).slice().sort().join('|');
+  const [hotels, setHotels] = useState<Hotels[]>([]);
+  const [hotelpraeferenzen, setHotelpraeferenzen] = useState<Hotelpraeferenzen[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
+  /** Lists the signed-in user may not read (403 on the platform). They load as
+   *  empty and the rest of the page loads normally — one forbidden list used to
+   *  empty the whole dashboard (05.10.2026). Hide a block whose list is here. */
+  const [forbidden, setForbidden] = useState<DashboardEntity[]>([]);
+
+  // Every list on its own: a 403 is „not yours“, any other failure is an error.
+  const forbiddenRef = useRef<DashboardEntity[]>([]);
+  const settle = useCallback((settled: PromiseSettledResult<unknown>[]) => {
+    const denied: DashboardEntity[] = [];
+    let failure: unknown = null;
+    // null = this list failed for another reason, or the tick skipped it: its current data stays
+    const pick = <T,>(i: number, key: DashboardEntity): T[] | null => {
+      const s = settled[i];
+      if (s.status === 'fulfilled') return s.value as T[];
+      if (s.reason === SKIP) { if (forbiddenRef.current.includes(key)) denied.push(key); return null; }
+      if ((s.reason as { status?: number } | null)?.status === 403) { denied.push(key); return []; }
+      failure = failure ?? s.reason;
+      return null;
+    };
+    { const rows = pick<Hotels>(0, 'hotels'); if (rows) setHotels(rows); }
+    { const rows = pick<Hotelpraeferenzen>(1, 'hotelpraeferenzen'); if (rows) setHotelpraeferenzen(rows); }
+    forbiddenRef.current = denied;
+    setForbidden(prev => (prev.join('|') === denied.join('|') ? prev : denied));
+    return failure;
+  }, []);
+
+  const fetchAll = useCallback(async () => {
+    setError(null);
+    const omit = new Set(omitKey ? omitKey.split('|') : []);
+    try {
+      const failure = settle(await Promise.allSettled([
+        omit.has('hotels') ? Promise.resolve([] as Hotels[]) : LivingAppsService.getHotels(),
+        omit.has('hotelpraeferenzen') ? Promise.resolve([] as Hotelpraeferenzen[]) : LivingAppsService.getHotelpraeferenzen(),
+      ]));
+      if (failure) throw failure;
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(t('data_load_failed')));
+    } finally {
+      setLoading(false);
+    }
+  }, [omitKey, settle]);
+
+  useEffect(() => { fetchAll(); }, [fetchAll]);
+
+  // Silent background refresh (no loading state change → no flicker)
+  useEffect(() => {
+    const omit = new Set(omitKey ? omitKey.split('|') : []);
+    async function silentRefresh() {
+      try {
+        // a failed list keeps its stale data out of the way: settle() only
+        // replaces what loaded or was refused
+        settle(await Promise.allSettled([
+          omit.has('hotels') ? Promise.resolve([] as Hotels[]) : LivingAppsService.getHotels(),
+          omit.has('hotelpraeferenzen') ? Promise.resolve([] as Hotelpraeferenzen[]) : LivingAppsService.getHotelpraeferenzen(),
+        ]));
+      } catch {
+        // silently ignore — stale data is better than no data
+      }
+    }
+    function handleRefresh() { void silentRefresh(); }
+    // assistant:data-changed comes from the assistant (<la-klar-assistant>)
+    // after every mutation. The element additionally fires the legacy
+    // dashboard-refresh event for OLD deployed bundles — do NOT subscribe to
+    // both here, or every mutation fetches twice.
+    window.addEventListener('assistant:data-changed', handleRefresh);
+    // Records that arrive without the team (a visitor on a public page, a
+    // tool) show up by themselves: a silent re-read every LIVE_MS while the
+    // tab is visible, once on return (S-1/W-19, acceptance 4 — the moderation
+    // saw new contributions only after a reload). 0 = events only.
+    // the tick: only LIVE_ENTITIES, one request each
+    const only = new Set(LIVE_ENTITIES);
+    async function tick() {
+      try {
+        settle(await Promise.allSettled([
+          !only.has('hotels') ? Promise.reject(SKIP) : omit.has('hotels') ? Promise.resolve([] as Hotels[]) : LivingAppsService.getHotels(),
+          !only.has('hotelpraeferenzen') ? Promise.reject(SKIP) : omit.has('hotelpraeferenzen') ? Promise.resolve([] as Hotelpraeferenzen[]) : LivingAppsService.getHotelpraeferenzen(),
+        ]));
+      } catch {
+        // silently ignore — stale data is better than no data
+      }
+    }
+    const timer = LIVE_MS > 0 && only.size > 0 ? window.setInterval(() => { if (!document.hidden) void tick(); }, LIVE_MS) : null;
+    const onVisible = () => { if (!document.hidden && LIVE_MS > 0) void silentRefresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('assistant:data-changed', handleRefresh);
+      if (timer !== null) window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [omitKey, settle]);
+
+  const hotelsMap = useMemo(() => {
+    const m = new Map<string, Hotels>();
+    hotels.forEach(r => m.set(r.record_id, r));
+    return m;
+  }, [hotels]);
+
+  return { hotels, setHotels, hotelpraeferenzen, setHotelpraeferenzen, loading, error, fetchAll, forbidden, hotelsMap };
+}
+
+/** The hook's return — the `data` prop of DashboardOverview in the Ready-Wrapper form. */
+export type DashboardData = ReturnType<typeof useDashboardData>;
+```
+
+## src/lib/enrich.ts
+```
+import type { EnrichedHotelpraeferenzen } from '@/types/enriched';
+import type { Hotelpraeferenzen, Hotels } from '@/types/app';
+import { extractRecordId } from '@/services/livingAppsService';
+import { displayPart } from '@/lib/journey/rules';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function resolveDisplay(url: unknown, map: Map<string, any>, ...fields: string[]): string {
+  if (!url) return '';
+  const id = extractRecordId(url);
+  if (!id) return '';
+  const r = map.get(id);
+  if (!r) return '';
+  return fields.map(f => displayPart(r.fields[f])).filter(Boolean).join(' ').trim();
+}
+
+interface HotelpraeferenzenMaps {
+  hotelsMap: Map<string, Hotels>;
+}
+
+export function enrichHotelpraeferenzen(
+  hotelpraeferenzen: Hotelpraeferenzen[],
+  maps: HotelpraeferenzenMaps
+): EnrichedHotelpraeferenzen[] {
+  return hotelpraeferenzen.map(r => ({
+    ...r,
+    hotels_gemochtName: resolveDisplay(r.fields.hotels_gemocht, maps.hotelsMap, 'hotel_name'),
+    hotels_nicht_gemochtName: resolveDisplay(r.fields.hotels_nicht_gemocht, maps.hotelsMap, 'hotel_name'),
+  }));
+}
+
+```
+
+## src/lib/formatters.ts
+```
+import { format, parseISO } from 'date-fns';
+import { CURRENCY, dateFnsLocale, dateFormat, dateTimeFormat, localeTag } from '@/i18n';
+
+// Pattern, month/weekday names and number grouping all follow the ACTIVE
+// locale — read inside the functions, never hoisted, so a language switch
+// takes effect without a rebuild. The currency itself is a property of the
+// data and stays fixed at the build-time choice (CURRENCY).
+export function formatDate(s: string | undefined) {
+  if (!s) return '—';
+  try { return format(parseISO(s), dateFormat(), { locale: dateFnsLocale() }); } catch { return s; }
+}
+
+export function formatDateTime(s: string | undefined) {
+  if (!s) return '—';
+  // a day without a time (stored date-only, or midnight) reads as the day — „6. Nov. 2026“, never „… 00:00“
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s) || /T00:00(:00)?(\.0+)?Z?$/.test(s)) return formatDate(s.slice(0, 10));
+  try { return format(parseISO(s), dateTimeFormat(), { locale: dateFnsLocale() }); } catch { return s; }
+}
+
+export function formatCurrency(v: number | undefined) {
+  if (v == null) return '—';
+  return new Intl.NumberFormat(localeTag(), { style: 'currency', currency: CURRENCY }).format(v);
+}
+
+/** Extract display label from lookup/select or lookup/radio API response */
+export function displayLookup(val: unknown, options?: {key: string, label: string}[]): string {
+  if (val == null) return '—';
+  if (typeof val === 'object' && val !== null && 'label' in val) return String((val as Record<string, unknown>).label);
+  if (options && typeof val === 'string') { const m = options.find(o => o.key === val); if (m) return m.label; }
+  return String(val);
+}
+
+/** Extract labels from multiplelookup/checkbox API response */
+export function displayMultiLookup(val: unknown, options?: {key: string, label: string}[]): string {
+  if (val == null) return '—';
+  if (Array.isArray(val)) return val.map(v => {
+    if (typeof v === 'object' && v !== null && 'label' in v) return String((v as Record<string, unknown>).label);
+    if (options && typeof v === 'string') { const m = options.find(o => o.key === v); if (m) return m.label; }
+    return String(v);
+  }).join(', ') || '—';
+  return displayLookup(val, options);
+}
+
+/** Extract key from lookup value (handles both {key,label} objects and plain strings) */
+export function lookupKey(val: unknown): string | undefined {
+  if (val == null) return undefined;
+  if (typeof val === 'object' && val !== null && 'key' in val) return String((val as Record<string, unknown>).key);
+  if (typeof val === 'string') return val;
+  return undefined;
+}
+
+/** Extract keys from multiplelookup value */
+export function lookupKeys(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.map(v => typeof v === 'object' && v !== null && 'key' in v ? String((v as Record<string, unknown>).key) : String(v));
+}
+```
+
 ## src/lib/ai.ts
 ```
 import { Sentry } from "./sentry";
@@ -610,28 +851,4 @@ export const extractFromPhoto = <T = Record<string, unknown>>(
   intent?: string
 ) => extractFromInput<T>(schemaDescription, { dataUri, photoContext, intent });
 
-```
-
-## src/config/ai-features.ts
-```
-/**
- * AI feature toggles per entity.
- * Set to true to show "Foto scannen" button in the create/edit dialog.
- * The agent can change these values — all other AI files are pre-generated.
- */
-
-export const AI_PHOTO_SCAN: Record<string, boolean> = {
-  Hotels: true,
-  Hotelpraeferenzen: true,
-};
-
-/**
- * Extract GPS coordinates from photo EXIF metadata and use them
- * to provide location context (reverse geocoding) to the AI extraction
- * and to auto-populate geo fields.
- */
-export const AI_PHOTO_LOCATION: Record<string, boolean> = {
-  Hotels: true,
-  Hotelpraeferenzen: true,
-};
 ```

@@ -7,6 +7,7 @@ import {
 import { t, appLabel, fieldLabel } from '@/i18n';
 import { SatelliteSection } from '@/components/SatelliteSection';
 import { usePermissions } from '@/lib/permissions';
+import { displayNameOf } from '@/lib/journey/rules';
 
 export interface HotelsDetailsProps {
   /** Der Record — enriched oder roh; alle Felder werden hier gerendert. */
@@ -55,7 +56,7 @@ export function HotelsDetails({
       <SatelliteSection
         title={`${appLabel('hotelpraeferenzen')} · ${fieldLabel('hotelpraeferenzen', 'hotels_gemocht')}`}
         items={hotelpraeferenzenHotelsGemochtList.filter(r => Array.isArray(r.fields.hotels_gemocht) && r.fields.hotels_gemocht.some((u: unknown) => extractRecordId(u) === record.record_id))}
-        map={r => ({ name: r.fields.vorname ?? appLabel('hotelpraeferenzen'), meta: undefined })}
+        map={r => ({ name: displayNameOf('hotelpraeferenzen', r.fields as Record<string, unknown>) || appLabel('hotelpraeferenzen'), meta: undefined })}
         onOpen={onOpenHotelpraeferenzenHotelsGemocht}
         onAdd={onAddHotelpraeferenzenHotelsGemocht}
         onPick={onPickHotelpraeferenzenHotelsGemocht}
@@ -65,7 +66,7 @@ export function HotelsDetails({
       <SatelliteSection
         title={`${appLabel('hotelpraeferenzen')} · ${fieldLabel('hotelpraeferenzen', 'hotels_nicht_gemocht')}`}
         items={hotelpraeferenzenHotelsNichtGemochtList.filter(r => Array.isArray(r.fields.hotels_nicht_gemocht) && r.fields.hotels_nicht_gemocht.some((u: unknown) => extractRecordId(u) === record.record_id))}
-        map={r => ({ name: r.fields.vorname ?? appLabel('hotelpraeferenzen'), meta: undefined })}
+        map={r => ({ name: displayNameOf('hotelpraeferenzen', r.fields as Record<string, unknown>) || appLabel('hotelpraeferenzen'), meta: undefined })}
         onOpen={onOpenHotelpraeferenzenHotelsNichtGemocht}
         onAdd={onAddHotelpraeferenzenHotelsNichtGemocht}
         onPick={onPickHotelpraeferenzenHotelsNichtGemocht}

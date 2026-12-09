@@ -14,7 +14,8 @@
 //      file stays language-free.
 
 import { Sentry } from '@/lib/sentry';
-import { LOOKUP_OPTIONS } from '@/types/app';
+import { LOOKUP_OPTIONS, geoForWire } from '@/types/app';
+import { withConsent } from '@/lib/consent';
 import { setFieldPolicy, type FieldPolicy } from '@/lib/journey/policy';
 
 // ---------------------------------------------------------------------------
@@ -47,6 +48,9 @@ export interface PublicEndpointConfig {
   entity: string;
   app_id: string;
   fields: PublicFieldConfig[];
+  /** EF-50: the text field that carries the SUBMISSION's secret key (`derived:record_key`) —
+   *  required in the POST, never in an answer, compared by the grant on patch/delete. */
+  key_field?: string;
   scope?: string;
   scope_description?: string;
   max_records?: number;
@@ -58,10 +62,17 @@ export interface PublicPageConfig {
   type?: 'form' | 'custom';
   entity: string;
   app_id: string;
-  /** Every page owns its own grant (capability). */
+  /** Every page owns its own grant (capability) — the WRITE door (POST), and the only door
+   *  of a page without a create (then `challenge` is 'none'). */
   grant_id: string;
-  /** Anti-abuse challenge of this page's grant; 'none' skips the PoW. */
+  /** Anti-abuse challenge of `grant_id`; 'none' skips the PoW. */
   challenge: 'pow' | 'none';
+  /** EF-42: the READ door — a second grant with the page's GET paths and NO challenge. A page
+   *  that lists AND creates used to solve a proof-of-work per list request (2 lists × every
+   *  20 s = 6 challenges/min per phone; 30 phones in one hall share one IP and the platform's
+   *  „10 per 1 minute“ limit on `_challenge`) — loading AND sending failed for 20 people.
+   *  Absent on dashboards built before 0.0.551: GETs then go through `grant_id` as before. */
+  read_grant_id?: string;
   title: string;
   description?: string;
   thank_you_title: string;
@@ -85,6 +96,33 @@ export interface PublicPageConfig {
     app_id: string;
     label_field: string;
     secondary_field?: string | null;
+  } | null;
+  /** EF-50: visitors change or withdraw their OWN submission of `entity` — `fields` is what
+   *  a PATCH may carry, `key_field` what `X-Record-Key` is compared with. Absent while the
+   *  platform door is not live (the version decides, never an environment switch). */
+  edit_own?: {
+    entity: string;
+    app_id: string;
+    key_field: string;
+    fields: string[];
+  } | null;
+  /** EF-51: the page has a pair of doors PER parent record (`link_param.entity`): the link
+   *  carries them as `?<param>=<read>.<write>` and `doorsFromHash` swaps them in for the
+   *  page-wide `grant_id`/`read_grant_id`. `refs` names every child entity's reference to the
+   *  parent — the write door presets it, the client must not send it. Absent while the
+   *  deployment's switch is off; a link without the parameter keeps the page-wide doors. */
+  /** EF-57: the page is reached ONLY through a record's doors — `grant_id` is empty, there
+   *  is no page-wide grant. A link without (or with dead) doors opens nothing: PublicPage
+   *  shows „Dieser Link ist nicht mehr gültig“ before the page's own code runs. */
+  door_only?: boolean;
+  door_per_record?: {
+    entity: string;
+    app_id: string;
+    /** legacy (0.0.560–0.0.562): fields that once held the door ids — never read here */
+    read_field?: string;
+    write_field?: string;
+    param: string;
+    refs: Record<string, string>;
   } | null;
 }
 
@@ -159,7 +197,21 @@ async function loadPreviewConfig(slug: string): Promise<PublicPagesConfig | null
   }
 }
 
+// One request per page load: the route component and the page it renders both
+// ask for the config, and both got their own fetch (P-2, 03.11.2026).
+let artifactPromise: Promise<PublicPagesConfig | null> | null = null;
+
 async function loadArtifactConfig(): Promise<PublicPagesConfig | null> {
+  if (!artifactPromise) {
+    artifactPromise = fetchArtifactConfig().then(cfg => {
+      if (cfg === null) artifactPromise = null;   // a failed load is retried next time, not remembered
+      return cfg;
+    });
+  }
+  return artifactPromise;
+}
+
+async function fetchArtifactConfig(): Promise<PublicPagesConfig | null> {
   try {
     const base = window.location.href.split('#')[0];
     const res = await fetch(new URL('public-pages.json', base).toString(), { cache: 'no-store' });
@@ -181,11 +233,48 @@ async function loadArtifactConfig(): Promise<PublicPagesConfig | null> {
  * ALWAYS pass the slug. Without it a draft cannot be recognised and the page
  * is unavailable even to its owner.
  */
+/** Forget the page load's cached public-pages.json — the next load reads it fresh
+ *  (a page published while a beamer is open, S-24: the cache kept `{pages: {}}`). */
+export function forgetPublicPagesConfig(): void {
+  artifactPromise = null;
+}
+
+const DOOR_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** EF-51: the record's doors out of the page's address (`?<param>=<read>.<write>`), null
+ *  without them (a bare link, an old QR code with the record id only — the page-wide door). */
+export function doorsFromHash(page: PublicPageConfig, hash?: string): { read: string; write: string } | null {
+  const spec = page.door_per_record;
+  if (!spec || !spec.param) return null;
+  const h = hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
+  const raw = new URLSearchParams(h.split('?')[1] ?? '').get(spec.param);
+  if (!raw) return null;
+  const [read, write] = raw.split('.');
+  return DOOR_ID_RE.test(read ?? '') && DOOR_ID_RE.test(write ?? '') ? { read, write } : null;
+}
+
+/** The page as the record's own doors see it: GETs through the record's read door, every
+ *  write through its write door (proof-of-work), the parent reference a preset of every
+ *  child create (dropped from the payload — the door sets it). */
+export function withDoors(page: PublicPageConfig, doors: { read: string; write: string }): PublicPageConfig {
+  const spec = page.door_per_record;
+  if (!spec) return page;
+  const endpoints = (page.endpoints ?? []).map(ep => {
+    const ref = spec.refs?.[ep.entity];
+    if (ep.op !== 'create' || !ref) return ep;
+    return { ...ep, preset_fields: { ...(ep.preset_fields ?? {}), [ref]: `/apps/${spec.app_id}/records/{door}` } };
+  });
+  return { ...page, grant_id: doors.write, read_grant_id: doors.read, challenge: 'pow', endpoints };
+}
+
 export async function loadPublicPagesConfig(slug?: string): Promise<PublicPagesConfig | null> {
   const artifact = await loadArtifactConfig();
   if (!slug) return artifact;
   if (artifact && artifact.pages[slug]) {
     setFieldPolicy(artifact.pages[slug].policy?.fields);
+    // EF-51: a link that carries the record's doors opens the page through them
+    const doors = doorsFromHash(artifact.pages[slug]);
+    if (doors) return { ...artifact, pages: { ...artifact.pages, [slug]: withDoors(artifact.pages[slug], doors) } };
     return artifact;
   }
   const preview = await loadPreviewConfig(slug);
@@ -209,11 +298,52 @@ export class PageUnavailableError extends Error {
   }
 }
 
-/** Per-IP rate limit hit (429). */
+/** Per-IP rate limit hit (429). `retryAfterMs` carries the server's Retry-After when it sent one. */
 export class RateLimitedError extends Error {
-  constructor() {
+  retryAfterMs: number | null;
+  constructor(retryAfterMs: number | null = null) {
     super('rate limited');
     this.name = 'RateLimitedError';
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** Retry-After in ms (seconds or HTTP date), null when absent or unreadable. */
+export function retryAfterMs(res: { headers: { get(name: string): string | null } }): number | null {
+  const raw = res.headers.get('Retry-After');
+  if (!raw) return null;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs > 0) return secs * 1000;
+  const at = Date.parse(raw);
+  return Number.isFinite(at) && at > Date.now() ? at - Date.now() : null;
+}
+
+/** The door a request goes through (EF-42): GET through the read grant when the page has one
+ *  (no challenge), everything else through `grant_id` with the page's challenge. */
+export function doorFor(page: PublicPageConfig, method: string): { grantId: string; challenge: 'pow' | 'none' } {
+  if (method === 'GET' && page.read_grant_id) return { grantId: page.read_grant_id, challenge: 'none' };
+  return { grantId: page.grant_id, challenge: page.challenge };
+}
+
+/** EF-57: may this address open the page? 'open' for every page that is not door-only (and
+ *  for the owner's preview). A door-only page has NO page-wide grant: the address must carry
+ *  the record and its doors, and the read door must answer the record — else 'invalid' (the
+ *  visitor reads „Dieser Link ist nicht mehr gültig“, never an empty table). A network hiccup
+ *  lets the page through: it has its own load-problem state. */
+export async function checkDoorLink(slug: string, hash?: string): Promise<'open' | 'invalid'> {
+  const h = hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
+  const cfg = await loadPublicPagesConfig(slug).catch(() => null);
+  const page = cfg?.pages[slug];
+  if (!cfg || !page || cfg.preview || !page.door_only) return 'open';
+  const spec = page.door_per_record;
+  const id = page.link_param ? new URLSearchParams(h.split('?')[1] ?? '').get(page.link_param.name) : null;
+  const doors = doorsFromHash(page, h);
+  if (!spec || !id || !/^[a-f0-9]{24}$/i.test(id) || !doors) return 'invalid';
+  try {
+    await getPublicRecord(cfg, withDoors(page, doors), spec.app_id, id);
+    return 'open';
+  } catch (e) {
+    return e instanceof PageUnavailableError ? 'invalid' : 'open';
   }
 }
 
@@ -239,6 +369,24 @@ export class SubmitFailedError extends Error {
     super(detail);
     this.name = 'SubmitFailedError';
   }
+}
+
+/** EF-50: the grant refused a PATCH/DELETE because `X-Record-Key` does not fit the record
+ *  (403 `record-key-invalid`; the same answer for an unknown id — no existence oracle). The
+ *  page says „Dieser Link passt nicht zu deiner Antwort.“ and changes nothing. */
+export class RecordKeyInvalidError extends Error {
+  constructor() {
+    super('record key invalid');
+    this.name = 'RecordKeyInvalidError';
+  }
+}
+
+/** The header the write door compares with the record's key field (EF-50, A3). */
+export const RECORD_KEY_HEADER = 'X-Record-Key';
+
+function isRecordKeyInvalid(detail: Record<string, unknown> | null): boolean {
+  const type = detail && typeof detail.type === 'string' ? detail.type : '';
+  return /record-key-invalid$/.test(type);
 }
 
 // ---------------------------------------------------------------------------
@@ -359,7 +507,7 @@ async function fetchChallenge(base: string, grantId: string, method: string, pat
     `?method=${encodeURIComponent(method)}&path=${encodeURIComponent(path)}`;
   const res = await fetch(url, { headers: { Accept: 'application/json' } });
   if (res.status === 404 || res.status === 405) throw new PageUnavailableError();
-  if (res.status === 429) throw new RateLimitedError();
+  if (res.status === 429) throw new RateLimitedError(retryAfterMs(res));
   if (!res.ok) throw new SubmitFailedError(`challenge request failed: HTTP ${res.status}`);
   return (await res.json()) as PowChallenge;
 }
@@ -376,10 +524,31 @@ async function solveChallenge(ch: PowChallenge): Promise<string> {
   throw new SubmitFailedError('pow: no solution within maxnumber');
 }
 
-// Pre-solve cache: pages call prepareChallenge() on the first field focus so
-// the token is usually ready before the user hits submit. One entry suffices —
-// a public page only ever targets one endpoint at a time.
-let prepared: { key: string; staleAt: number; tokenPromise: Promise<string> } | null = null;
+// Token cache: pages call prepareChallenge() on the first field focus so the
+// token is usually ready before the user hits submit. ONE ENTRY PER GRANT+
+// METHOD+PATH (P-4, 04.11.2026): a page that lists (GET) and creates (POST)
+// used to drop the prepared POST token on every list request, so the submit
+// solved again and the visitor waited.
+//
+// A solved token is REUSED (EF-42, measured live 11.11.2026 against the public
+// API: the same `<n>:<token>` answers the same method+path again and again until
+// its expires_at, TTL 300 s from issue). Until 0.0.550 a token was thrown away
+// after one use — every list poll and every send solved a new challenge, and
+// the hall's shared IP ran into the platform's `_challenge` limit. A token is
+// treated as stale after TOKEN_FRESH_MS and re-solved BEFORE the request, so a
+// send after „a few minutes of typing“ never meets an expired token at the door.
+export const TOKEN_FRESH_MS = 240_000;
+const prepared = new Map<string, { staleAt: number; tokenPromise: Promise<string> }>();
+
+function solveInto(base: string, key: string, grantId: string, method: string, path: string): Promise<string> {
+  const tokenPromise = fetchChallenge(base, grantId, method, path).then(solveChallenge);
+  // A failed solve must not poison the next request — drop it and let that one re-solve.
+  tokenPromise.catch(() => {
+    if (prepared.get(key)?.tokenPromise === tokenPromise) prepared.delete(key);
+  });
+  prepared.set(key, { staleAt: Date.now() + TOKEN_FRESH_MS, tokenPromise });
+  return tokenPromise;
+}
 
 export function prepareChallenge(
   cfg: PublicPagesConfig,
@@ -387,17 +556,13 @@ export function prepareChallenge(
   method: string,
   path: string,
 ): void {
+  const door = doorFor(page, method);
   // No grant in a preview, so nothing to pre-solve against.
-  if (cfg.preview || page.challenge === 'none') return;
-  const key = `${page.grant_id} ${method} ${path}`;
-  if (prepared && prepared.key === key && prepared.staleAt > Date.now()) return;
-  const tokenPromise = fetchChallenge(cfg.public_api_base, page.grant_id, method, path).then(solveChallenge);
-  // A failed pre-solve must not poison submit — drop it and let submit re-solve.
-  tokenPromise.catch(() => {
-    if (prepared && prepared.tokenPromise === tokenPromise) prepared = null;
-  });
-  // Server TTL is 300s; treat the token as stale well before that.
-  prepared = { key, staleAt: Date.now() + 240_000, tokenPromise };
+  if (cfg.preview || door.challenge === 'none') return;
+  const key = `${door.grantId} ${method} ${path}`;
+  const have = prepared.get(key);
+  if (have && have.staleAt > Date.now()) return;
+  void solveInto(cfg.public_api_base, key, door.grantId, method, path).catch(() => undefined);
 }
 
 async function takeToken(
@@ -405,20 +570,24 @@ async function takeToken(
   page: PublicPageConfig,
   method: string,
   path: string,
+  opts: { fresh?: boolean } = {},
 ): Promise<string> {
-  const key = `${page.grant_id} ${method} ${path}`;
-  if (prepared && prepared.key === key && prepared.staleAt > Date.now()) {
-    const p = prepared.tokenPromise;
-    prepared = null;
+  const door = doorFor(page, method);
+  const key = `${door.grantId} ${method} ${path}`;
+  const have = opts.fresh ? undefined : prepared.get(key);
+  if (have && have.staleAt > Date.now()) {
     try {
-      return await p;
+      return await have.tokenPromise;
     } catch {
       // fall through to a fresh solve
     }
   }
-  prepared = null;
-  const ch = await fetchChallenge(cfg.public_api_base, page.grant_id, method, path);
-  return solveChallenge(ch);
+  return solveInto(cfg.public_api_base, key, door.grantId, method, path);
+}
+
+/** Forgets a token the server refused (403) so the next request solves anew. */
+function dropToken(page: PublicPageConfig, method: string, path: string): void {
+  prepared.delete(`${doorFor(page, method).grantId} ${method} ${path}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -430,6 +599,9 @@ export interface PublicRecordResult {
   fields: Record<string, unknown>;
   created_at: string | null;
   updated_at: string | null;
+  /** EF-50, platform variant b: the door made the submission's key itself and hands it
+   *  out ONCE in the create's answer. The client keeps either (a: its own, b: this one). */
+  record_key?: string | null;
 }
 
 /** A textarea that HOLDS A LIST but was typed on one line.
@@ -593,12 +765,18 @@ function dropPresetFields(page: PublicPageConfig, fields: Record<string, unknown
 
 async function throwSubmitError(res: Response): Promise<never> {
   if (res.status === 404 || res.status === 405) throw new PageUnavailableError();
-  if (res.status === 429) throw new RateLimitedError();
+  if (res.status === 429) throw new RateLimitedError(retryAfterMs(res));
   let detail: Record<string, unknown> | null = null;
   try {
     detail = await res.json();
   } catch {
     // not problem JSON
+  }
+  // The preview route (FastAPI) wraps the platform's answer as `{ detail: { message, missing_fields } }`;
+  // unwrapped, a preview 400 read as a bare „HTTP 400“ instead of naming the field.
+  if (detail && detail.detail && typeof detail.detail === 'object' && !Array.isArray(detail.detail)) {
+    const inner = detail.detail as Record<string, unknown>;
+    detail = { ...inner, detail: typeof inner.message === 'string' ? inner.message : undefined };
   }
   if (res.status === 400 && detail) {
     const missing = Array.isArray(detail.missing_fields) ? (detail.missing_fields as string[]) : [];
@@ -635,6 +813,13 @@ async function throwSubmitError(res: Response): Promise<never> {
   throw new SubmitFailedError(`HTTP ${res.status}`);
 }
 
+/** A point the visitor picked is sent with its `info` — the API refuses one without (geoForWire). */
+function withGeoInfo(fields: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(fields)) out[k] = geoForWire(v);
+  return out;
+}
+
 /**
  * Creates a record through the public grant. Solves (or reuses a pre-solved)
  * PoW token; a 403 gets exactly one transparent retry with a fresh token
@@ -646,26 +831,46 @@ export async function createPublicRecord(
   fields: Record<string, unknown>,
 ): Promise<PublicRecordResult> {
   fields = dropPresetFields(page, normalizeApplookupRefs(cfg, page, fields));
+  // EF-32: without the consent tick the e-mail is not sent — whatever the page's code does
+  fields = withConsent(page.entity, fields);
+  fields = withGeoInfo(fields);
   const path = `/apps/${page.app_id}/records`;
   if (cfg.preview) {
     // A preview submit creates a REAL record — deliberately: a form you
     // cannot send is exactly the half that needs testing. The banner says so.
+    // corpus B3 (fleet 0.0.643, 04.12.2026): on a page with a door per record the reference to the linked
+    // record is the WRITE door's preset — never sent. A preview has no door: it names the linked record and
+    // the server presets the reference the door would (else every preview submit was a 400 „missing tier“)
+    const linked = page.door_per_record && page.link_param && typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get(page.link_param.name) : null;
     const res = await fetch(`${cfg.preview_base}/records`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ app_id: page.app_id, fields }),
+      body: JSON.stringify({ app_id: page.app_id, fields, ...(linked ? { linked } : {}) }),
     });
     if (!res.ok) await throwSubmitError(res);
     return (await res.json()) as PublicRecordResult;
   }
+  // EF-20: a 429 (on the challenge or the POST) is waited out — 3 s, 8 s, 15 s — before the
+  // visitor sees an error; the page keeps „Wird gesendet …“ meanwhile
+  let limited = 0;
   for (let attempt = 0; ; attempt++) {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     };
     if (page.challenge !== 'none') {
-      headers['X-Captcha-Token'] = await takeToken(cfg, page, 'POST', path);
+      try {
+        // a token the server just refused (403) is not offered twice
+        headers['X-Captcha-Token'] = await takeToken(cfg, page, 'POST', path, { fresh: attempt > 0 });
+      } catch (err) {
+        if (err instanceof RateLimitedError && limited < 3) {
+          await new Promise(r => setTimeout(r, [3000, 8000, 15_000][limited++]));
+          continue;
+        }
+        throw err;
+      }
     }
     let res: Response;
     try {
@@ -678,9 +883,158 @@ export async function createPublicRecord(
       throw new SubmitFailedError(err instanceof Error ? err.message : 'network error');
     }
     if (res.ok) return (await res.json()) as PublicRecordResult;
-    if (res.status === 403 && attempt === 0 && page.challenge !== 'none') continue;
+    if (res.status === 403 && attempt === 0 && page.challenge !== 'none') { dropToken(page, 'POST', path); continue; }
+    if (res.status === 429 && limited < 3) {
+      const after = Number(res.headers.get('Retry-After'));
+      await new Promise(r => setTimeout(r, Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 20_000) : [3000, 8000, 15_000][limited]));
+      limited++;
+      continue;
+    }
     await throwSubmitError(res);
   }
+}
+
+/**
+ * EF-50: changes or removes ONE record of the visitor's own submission through the write
+ * door's placeholder path (`/apps/{app}/records/{record_id}`, `patch`/`delete` with
+ * `key_field`). The same proof-of-work as a POST (a token per method and path, reused for
+ * 4 min), `X-Record-Key` as the proof of ownership. A 429 on the challenge or the call is
+ * waited out like a POST (3 s, 8 s, 15 s, or Retry-After); a 403 whose body says
+ * `record-key-invalid` is `RecordKeyInvalidError` at once (never a token retry); any other
+ * first 403 counts as a stale token and gets one fresh solve. The preview (owner's
+ * session, no grant) cannot do this and says so.
+ */
+async function mutatePublicRecord(
+  cfg: PublicPagesConfig,
+  page: PublicPageConfig,
+  method: 'PATCH' | 'DELETE',
+  appId: string,
+  recordId: string,
+  key: string,
+  fields?: Record<string, unknown>,
+): Promise<PublicRecordResult | null> {
+  if (!/^[a-f0-9]{24}$/i.test(recordId)) throw new SubmitFailedError(`not a record id: ${recordId}`);
+  if (cfg.preview) throw new SubmitFailedError('a submission cannot be changed in the preview — it has no grant');
+  const path = `/apps/${appId}/records/${recordId}`;
+  const door = doorFor(page, method);
+  let limited = 0;
+  let stale = false;      // a 403 that was no key problem: the token, solved anew once
+  for (let attempt = 0; ; attempt++) {
+    const headers: Record<string, string> = { Accept: 'application/json', [RECORD_KEY_HEADER]: key };
+    if (method === 'PATCH') headers['Content-Type'] = 'application/json';
+    if (door.challenge !== 'none') {
+      try {
+        // a 429 is the door's queue, not a token problem — the solved token stays (EF-42)
+        headers['X-Captcha-Token'] = await takeToken(cfg, page, method, path, { fresh: stale });
+      } catch (err) {
+        if (err instanceof RateLimitedError && limited < 3) {
+          await new Promise(r => setTimeout(r, Math.min(err.retryAfterMs ?? [3000, 8000, 15_000][limited], 20_000)));
+          limited++;
+          continue;
+        }
+        throw err;
+      }
+    }
+    let res: Response;
+    try {
+      res = await fetch(`${cfg.public_api_base}/grants/${door.grantId}${path}`, {
+        method,
+        headers,
+        ...(method === 'PATCH' ? { body: JSON.stringify({ fields: fields ?? {} }) } : {}),
+      });
+    } catch (err) {
+      throw new SubmitFailedError(err instanceof Error ? err.message : 'network error');
+    }
+    if (res.ok) {
+      if (res.status === 204) return null;
+      try {
+        return (await res.json()) as PublicRecordResult;
+      } catch {
+        return null;
+      }
+    }
+    if (res.status === 403) {
+      let detail: Record<string, unknown> | null = null;
+      try { detail = await res.clone().json(); } catch { /* not problem JSON */ }
+      if (isRecordKeyInvalid(detail)) throw new RecordKeyInvalidError();
+      if (!stale && door.challenge !== 'none') { dropToken(page, method, path); stale = true; continue; }
+      throw new RecordKeyInvalidError();
+    }
+    if (res.status === 429 && limited < 3) {
+      const after = Number(res.headers.get('Retry-After'));
+      await new Promise(r => setTimeout(r, Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 20_000) : [3000, 8000, 15_000][limited]));
+      limited++;
+      continue;
+    }
+    await throwSubmitError(res);
+  }
+}
+
+/** ONE record by its exact path through the read door — what a record's own door grants for
+ *  the parent (EF-51: never the collection of parents). 404 is `PageUnavailableError`
+ *  (a dead or foreign link); the page says „Dieser Link ist nicht mehr gültig.“ */
+export async function getPublicRecord(
+  cfg: PublicPagesConfig,
+  page: PublicPageConfig,
+  appId: string,
+  recordId: string,
+): Promise<PublicRecordResult> {
+  if (!/^[a-f0-9]{24}$/i.test(recordId)) throw new SubmitFailedError(`not a record id: ${recordId}`);
+  const path = `/apps/${appId}/records/${recordId}`;
+  if (cfg.preview) {
+    const map = await listPublicRecords(cfg, page, { appId });
+    const hit = map[recordId];
+    if (!hit) throw new PageUnavailableError();
+    return hit;
+  }
+  const door = doorFor(page, 'GET');
+  for (let attempt = 0; ; attempt++) {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (door.challenge !== 'none') headers['X-Captcha-Token'] = await takeToken(cfg, page, 'GET', path, { fresh: attempt > 0 });
+    let res: Response;
+    try {
+      res = await fetch(`${cfg.public_api_base}/grants/${door.grantId}${path}`, { headers });
+    } catch (err) {
+      throw new SubmitFailedError(err instanceof Error ? err.message : 'network error');
+    }
+    if (res.ok) {
+      const body = (await res.json()) as PublicRecordResult;
+      const one = hydrateListLookups(page, appId, { [recordId]: body });
+      return one[recordId] ?? body;
+    }
+    if (res.status === 403 && attempt === 0 && door.challenge !== 'none') { dropToken(page, 'GET', path); continue; }
+    await throwSubmitError(res);
+  }
+}
+
+/** PATCH the visitor's own record: only the fields the page's `edit_own` allows are sent. */
+export async function updatePublicRecord(
+  cfg: PublicPagesConfig,
+  page: PublicPageConfig,
+  appId: string,
+  recordId: string,
+  fields: Record<string, unknown>,
+  key: string,
+): Promise<PublicRecordResult> {
+  const allowed = page.edit_own && page.edit_own.app_id === appId ? new Set(page.edit_own.fields) : null;
+  const body: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (allowed && !allowed.has(k)) continue;
+    if (v !== undefined) body[k] = geoForWire(v);
+  }
+  const r = await mutatePublicRecord(cfg, page, 'PATCH', appId, recordId, key, body);
+  return r ?? { id: recordId, fields: body, created_at: null, updated_at: null };
+}
+
+/** DELETE the visitor's own record (200/204 either way). */
+export async function deletePublicRecord(
+  cfg: PublicPagesConfig,
+  page: PublicPageConfig,
+  appId: string,
+  recordId: string,
+  key: string,
+): Promise<void> {
+  await mutatePublicRecord(cfg, page, 'DELETE', appId, recordId, key);
 }
 
 /**
@@ -733,14 +1087,16 @@ export async function listPublicRecords(
     const body = (await res.json()) as Record<string, PublicRecordResult>;
     return hydrateListLookups(page, appId, normalizeListTextareas(body, page, appId));
   }
+  // EF-42: reads go through the read door (no challenge) when the page has one
+  const door = doorFor(page, 'GET');
   for (let attempt = 0; ; attempt++) {
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (page.challenge !== 'none') {
-      headers['X-Captcha-Token'] = await takeToken(cfg, page, 'GET', path);
+    if (door.challenge !== 'none') {
+      headers['X-Captcha-Token'] = await takeToken(cfg, page, 'GET', path, { fresh: attempt > 0 });
     }
     let res: Response;
     try {
-      res = await fetch(`${cfg.public_api_base}/grants/${page.grant_id}${path}${query}`, { headers });
+      res = await fetch(`${cfg.public_api_base}/grants/${door.grantId}${path}${query}`, { headers });
     } catch (err) {
       throw new SubmitFailedError(err instanceof Error ? err.message : 'network error');
     }
@@ -748,7 +1104,7 @@ export async function listPublicRecords(
       const body = (await res.json()) as Record<string, PublicRecordResult>;
       return hydrateListLookups(page, appId, normalizeListTextareas(body, page, appId));
     }
-    if (res.status === 403 && attempt === 0 && page.challenge !== 'none') continue;
+    if (res.status === 403 && attempt === 0 && door.challenge !== 'none') { dropToken(page, 'GET', path); continue; }
     await throwSubmitError(res);
   }
 }

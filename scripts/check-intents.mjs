@@ -229,19 +229,28 @@ if (pages.length > 0) {
     }
 
     // 3m. <Bound> picks the control from the field's rule — it has no records
-    //     to offer. An applookup, a file or a geo field behind it renders a bare
-    //     text input for a record URL; the pick step (EntitySelectStep +
-    //     useRecordSearch) or an explicit Combobox is the way.
+    //     to offer. An applookup behind it renders a bare text input for a
+    //     record URL; the pick step (EntitySelectStep + useRecordSearch) or an
+    //     explicit Combobox is the way. (File and geo fields ARE Bound's:
+    //     FileField, GeoField.) The form is the page's own `useStepForm` or a
+    //     flow hook's `flow.forms.<key>` — the hook module names its entity.
     if (appMeta) {
       const formEntity = new Map();
       for (const m of src.matchAll(/(?:const|let)\s+(\w+)\s*=\s*useStepForm\(\s*['"](\w+)['"]/g)) formEntity.set(m[1], m[2]);
+      const hookForms = new Map();
+      for (const m of src.matchAll(/from\s+['"]@\/lib\/journey\/flows\/(\w+)['"]/g)) {
+        const hookFile = join('src', 'lib', 'journey', 'flows', `${m[1]}.ts`);
+        if (!existsSync(hookFile)) continue;
+        for (const h of readFileSync(hookFile, 'utf8').matchAll(/const\s+(\w+)\s*=\s*useStepForm\(\s*['"](\w+)['"]/g)) hookForms.set(h[1], h[2]);
+      }
       for (const m of src.matchAll(/<Bound\b([^>]*)>/g)) {
-        const formVar = (/\bform=\{(\w+)\}/.exec(m[1]) || [])[1];
+        const formExpr = (/\bform=\{([\w.]+)\}/.exec(m[1]) || [])[1];
         const key = (/\bname=["'](\w+)["']/.exec(m[1]) || [])[1];
-        const entity = formVar ? formEntity.get(formVar) : undefined;
+        const entity = !formExpr ? undefined
+          : formEntity.get(formExpr) ?? (/\.forms\.\w+$/.test(formExpr) ? hookForms.get(formExpr.split('.').pop()) : undefined);
         const ft = entity && key ? appMeta.apps?.[entity]?.controls?.[key]?.fulltype : undefined;
-        if (ft && /applookup|^file|^geo/.test(ft)) {
-          errors.push(`${file}: <Bound name="${key}"> on a ${ft} field — Bound has no records to offer; pick '${key}' on its own step (EntitySelectStep fed by useRecordSearch) or render <Field form={${formVar}} name="${key}"><Combobox {...${formVar}.record('${key}')} items={…} /></Field>`);
+        if (ft && /applookup/.test(ft)) {
+          errors.push(`${file}: <Bound name="${key}"> on a ${ft} field — Bound has no records to offer; pick '${key}' on its own step (EntitySelectStep fed by useRecordSearch) or render <Field form={${formExpr}} name="${key}"><Combobox {...${formExpr}.record('${key}')} items={…} /></Field>`);
         }
       }
     }
@@ -444,6 +453,66 @@ if (pages.length > 0) {
       if (/\bfilter\s*:/.test(opts) && !/\bwhere\s*:/.test(opts)) {
         const line = src.slice(0, call.index).split('\n').length;
         errors.push(`${file}:${line}: useRecordSearch has a filter but no where twin — say the same rule in TypeScript: where: r => fieldLookup(r, 'status')?.key === 'verfuegbar' (check-vsql compares both on real records; the hook uses where when the server rejects the filter)`);
+      }
+    }
+
+    // 3u-b. A value an effect derives goes in with prefill(), never set() — set()
+    //       runs again after a reload and writes over the restored draft (J-11,
+    //       Abnahme 6: the edited AI prompt lost its introduction on reload).
+    for (const eff of src.matchAll(/\buseEffect\(\s*\(\)\s*=>\s*\{/g)) {
+      let depth = 1, k = eff.index + eff[0].length;
+      for (; k < src.length && depth > 0; k++) { if (src[k] === '{') depth++; else if (src[k] === '}') depth--; }
+      const body = src.slice(eff.index, k);
+      for (const m of body.matchAll(/\b(\w+)\.set\(\s*['"](\w+)['"]/g)) {
+        if (m[1] === 'params' || m[1] === 'searchParams' || m[1] === 'url') continue;
+        const line = src.slice(0, eff.index + m.index).split('\n').length;
+        warnings.push(`${file}:${line}: ${m[1]}.set('${m[2]}', …) inside a useEffect — a derived starting value goes in with ${m[1]}.prefill('${m[2]}', …): it writes only an empty field or its own last prefill, never over what the person typed or a draft restored after a reload`);
+      }
+    }
+
+    // 3aa. A place is CHOSEN, never preset — and a control the page draws itself
+    //      reports through input().choose from the person's action. Live (customer
+    //      flow „Standort melden“): the page drew a map, wrote its starting point into
+    //      the form and every record was saved there although nobody tapped the map.
+    //      Geo keys come from the metadata (any entity — a wrong hit needs a field of
+    //      that name with another kind). An error for the page a lane writes now
+    //      (--file), a warning in the tree run: an older page keeps running on update.
+    {
+      const geoKeys = new Set();
+      for (const app of Object.values(appMeta?.apps ?? {})) {
+        for (const [key, c] of Object.entries(app.controls ?? {})) {
+          if (String(c.fulltype ?? c.type ?? '').startsWith('geo')) geoKeys.add(key);
+        }
+      }
+      const inputKeys = new Set([...src.matchAll(/\.input(?:<[^>(]*>)?\(\s*['"](\w+)['"]/g)].map(m => m[1]));
+      const guarded = new Set([...geoKeys, ...inputKeys]);
+      const say = fileArgAt > -1 ? errors : warnings;
+      for (const m of src.matchAll(/\b(\w+)\.set\(\s*['"](\w+)['"]\s*,\s*(null\b|undefined\b)?/g)) {
+        if (!guarded.has(m[2]) || m[3]) continue;                 // clearing is fine
+        if (m[1] === 'params' || m[1] === 'searchParams' || m[1] === 'url') continue;
+        const line = src.slice(0, m.index).split('\n').length;
+        say.push(`${file}:${line}: ${m[1]}.set('${m[2]}', …) — a value of this field counts only when the person chose it. Bind <GeoField {...form.geo('${m[2]}')} />, or for a control you draw yourself: const pick = form.input('${m[2]}', { start }); open the control at pick.start, show pick.value, and call pick.choose(value) from the person's tap. start is never saved; set() saves whatever it is given, a map's starting point included`);
+      }
+      for (const m of src.matchAll(/\binitial\s*:\s*\{/g)) {
+        let depth = 1, k = m.index + m[0].length;
+        for (; k < src.length && depth > 0; k++) { if (src[k] === '{') depth++; else if (src[k] === '}') depth--; }
+        const body = src.slice(m.index, k);
+        for (const key of guarded) {
+          if (new RegExp(`[{,\\s]['"]?${key}['"]?\\s*:`).test(body)) {
+            const line = src.slice(0, m.index).split('\n').length;
+            say.push(`${file}:${line}: initial gives '${key}' a value — it would be saved although nobody chose it. Leave it out; a control that needs a place to open at takes it as form.input('${key}', { start })`);
+          }
+        }
+      }
+      for (const eff of src.matchAll(/\buseEffect\(\s*\(\)\s*=>\s*\{/g)) {
+        let depth = 1, k = eff.index + eff[0].length;
+        for (; k < src.length && depth > 0; k++) { if (src[k] === '{') depth++; else if (src[k] === '}') depth--; }
+        const body = src.slice(eff.index, k);
+        const c = /\.choose\(/.exec(body);
+        if (c) {
+          const line = src.slice(0, eff.index + c.index).split('\n').length;
+          say.push(`${file}:${line}: choose(…) inside a useEffect — choose is the PERSON's action (a tap, a drag end, a button). An effect that calls it saves a value nobody chose; pass the starting value as input(key, { start }) instead`);
+        }
       }
     }
 

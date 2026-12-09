@@ -24,6 +24,8 @@ export function PlanNotice() {
   const failed = jobs.find(j => j.status === 'failed');
   const running = jobs.find(j => j.status === 'running');
   const setup = st.map.lines.find(l => l.group === 'setup' && !l.hidden && l.notice);
+  // EF-62: a planned page the build did not make is said on the overview, with the way to build it
+  const missingPage = st.map.lines.find(l => /^page:.+:failed$/.test(l.id));
   const structure = st.proposal?.status === 'ready' && st.proposal.kind === 'structure' ? st.proposal : null;
 
   let text: string;
@@ -37,6 +39,10 @@ export function PlanNotice() {
     text = t('pn_running', { text: running.text });
     action = null;
     href = lineLink(running.line_id);
+  } else if (missingPage) {
+    text = missingPage.text;
+    action = t('door_page_missing_link');
+    href = lineLink(missingPage.id);
   } else if (structure) {
     text = t('pn_structure', { text: structure.wish });
     action = t('pn_view');
@@ -49,7 +55,7 @@ export function PlanNotice() {
     return null;
   }
   return (
-    <a href={href} className={`mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-sm ${failed ? 'border-destructive/40 bg-destructive/5 hover:bg-destructive/10' : 'border-primary/30 bg-primary/5 hover:bg-primary/10'}`} data-plan-notice="" aria-live="polite">
+    <a href={href} className={`mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-sm ${failed || (!running && missingPage) ? 'border-destructive/40 bg-destructive/5 hover:bg-destructive/10' : 'border-primary/30 bg-primary/5 hover:bg-primary/10'}`} data-plan-notice="" aria-live="polite">
       <span className="min-w-0 flex-1">{text}</span>
       {action && <span className="inline-flex items-center gap-1 font-semibold text-primary">{action}<IconChevronRight size={16} aria-hidden="true" /></span>}
     </a>

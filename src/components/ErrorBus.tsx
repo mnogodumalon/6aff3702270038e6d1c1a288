@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { toast, Toaster } from 'sonner';
+import { useIsDark } from '@/lib/colorScheme';
 import { t } from '@/i18n';
 
 
@@ -142,6 +143,7 @@ async function runRepair(err: ErrorPayload): Promise<void> {
 }
 
 export function ErrorBusProvider({ children }: { children: ReactNode }) {
+  const dark = useIsDark();
   const seen = useRef<Map<string, number>>(new Map());
 
   const emit = useCallback((err: ErrorPayload) => {
@@ -171,6 +173,13 @@ export function ErrorBusProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    // A visitor on a public page is not the owner: no „Dashboard reparieren“
+    // for them (audit 02.11.2026 — the offer started the repair agent with
+    // the service key from a page anyone can open).
+    if (window.location.hash.startsWith('#/public')) {
+      toast.error(t('repair_error_title'), { description: err.detail || err.message || t('toast_bug_desc'), duration: TOAST_DURATION_MS });
+      return;
+    }
     toast.error(t('repair_error_title'), {
       description: err.detail || err.message || t('toast_bug_desc'),
       action: {
@@ -197,11 +206,7 @@ export function ErrorBusProvider({ children }: { children: ReactNode }) {
       // Cancelled fetches reject with AbortError too — same verdict.
       if (
         (reason instanceof DOMException && reason.name === 'AbortError') ||
-        (reason instanceof Error && (
-          reason.message.includes('Transition was skipped') ||
-          reason.message.includes('Transition was aborted')
-        )) ||
-        (typeof reason === 'string' && reason.includes('Transition was'))
+        (reason instanceof Error && reason.message.includes('Transition was skipped'))
       ) return;
       const message =
         reason instanceof Error ? reason.message :
@@ -247,7 +252,7 @@ export function ErrorBusProvider({ children }: { children: ReactNode }) {
   return (
     <ErrorBusContext.Provider value={{ emit }}>
       {children}
-      <Toaster position="bottom-right" richColors closeButton />
+      <Toaster position="bottom-right" richColors closeButton theme={dark ? 'dark' : 'light'} />
     </ErrorBusContext.Provider>
   );
 }

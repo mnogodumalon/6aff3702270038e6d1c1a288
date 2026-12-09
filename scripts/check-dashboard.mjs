@@ -8,6 +8,7 @@
  */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const FILE = 'src/pages/DashboardOverview.tsx';
 let src;
@@ -79,9 +80,34 @@ const quoteLines = (re, max = 6) => {
   return hits.length ? '\n' + hits.join('\n') : '';
 };
 
+// 1b. EF-58: one winner, the public page's rule. The overview marked „Meiste Ja“ by its own
+// Math.max — at 1 yes/0 maybe against 1 yes/1 maybe it named another date than the public page.
+if (false) {
+  for (const mm of code.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:useMemo\(\s*\(\)\s*=>\s*)?Math\.max\(/g)) {
+    const cmp = new RegExp(`(?:===?\\s*${mm[1].replace(/\$/g, '\\$')}\\b|\\b${mm[1].replace(/\$/g, '\\$')}\\s*===?)`);
+    if (cmp.test(code)) {
+      errors.push(`A „most“ mark compares with ${mm[1]} (Math.max) — at a tie two options are marked, and the public page marks another one. Exactly ONE, by the page's rule: const top = topOne(options, [o => yesCount(o), o => maybeCount(o)], o => dateOf(o)) from '@/lib/journey' (most yes, then most maybe, then the earliest), then o.record_id === top?.record_id.` + quoteLines(cmp));
+    }
+  }
+}
+
 // 1. UTC day-shift trap
 if (code.includes('toISOString')) {
   errors.push("toISOString() found — day keys MUST use date-fns format(d, 'yyyy-MM-dd') (toISOString is UTC; the day flips at the wrong hour)." + quoteLines(/toISOString/));
+}
+
+// 1c. EF-62: a decision field counts only with its status. The overview showed „Offen“ next to
+// „Final: Fr. 20.11.“ and counted „Ohne finalen Termin 0“ for a record whose reference was set
+// while its status was open. A warning (an overview from before the rule must not block an update).
+{
+  const DECIDED = {};
+  for (const [ent, fields] of Object.entries(DECIDED)) {
+    for (const [f, rule] of Object.entries(fields)) {
+      if (new RegExp(`\\.${f}\\b`).test(code) && !new RegExp(`decided\\(\\s*['"]${ent}['"]\\s*,\\s*['"]${f}['"]`).test(code)) {
+        warnings.push(`'${ent}.${f}' is a decision that counts only with ${rule.statusField} = '${rule.value}' — read it through decided('${ent}', '${f}', r.fields) from '@/config/plan' (final line, counts, the deciding button); a record with the field set but another status is open.`);
+      }
+    }
+  }
 }
 
 // 1b. Phantom tone colors: the theme defines no success/warning/danger/info
@@ -208,6 +234,9 @@ if (gridIdx >= 0) {
   const h1Idx = code.indexOf('<h1');
   if (h1Idx === -1 || h1Idx > gridIdx) {
     errors.push('No <h1> page header before <DashboardGrid> — EVERY dashboard starts with the greeting h1 (gruss()), context line and primary action ABOVE the grid; KPIs are never the first element.');
+  } else if (!/\bgruss\s*\(/.test(code)) {
+    // G-7 (04.11.2026): the prompt promises a GREETING, the gate checked only an <h1>
+    warnings.push('The page header exists, but the greeting does not come from gruss() (src/lib/polish) — the h1 should read „Guten Morgen!“ from the clock, not a static title.');
   }
 }
 
@@ -438,36 +467,139 @@ if (gridIdx >= 0) {
   }
 }
 
+// 25b. Every flowActionFor(entity, field, …) names a change a flow of the plan
+// owns — otherwise it is null forever and a board move or card button only
+// says „not available“ (Abnahme 5, 04.11.2026: the moderation board's move to
+// FREIGEGEBEN never reached the built flow).
+{
+  const OWNED = {};
+  const owned = new Set();
+  for (const own of Object.values(OWNED)) for (const f of Object.keys(own.fields)) owned.add(`${own.entity}.${f}`);
+  const dead = [];
+  for (const m of code.matchAll(/\bflowActionFor\(\s*['"](\w+)['"]\s*,\s*['"](\w+)['"]/g)) {
+    if (owned.has(`${m[1]}.${m[2]}`)) continue;
+    const line = code.slice(0, m.index).split('\n').length;
+    dead.push(`${m[1]}.${m[2]} — line ${line}: ${dashLines[line - 1]}`);
+  }
+  if (dead.length) {
+    const known = [...owned].join(', ') || 'none';
+    errors.push(`flowActionFor names a change no flow of the plan owns — it is always null, the control can never act. Flows own: ${known}. Use one of them, or write the field directly only if the plan lets the overview write it (plan.dashboard.writes):\n  ` + dead.join('\n  '));
+  }
+}
+
+// 25c. A link to a flow names a flow that exists. 23.11.2026 (Essensplaner): the
+// plan had no flow for a look-up task, the overview agent guessed
+// '#/intents/was-esse-ich-jetzt' and the largest tile led to „Diese Seite gibt
+// es nicht“ — check-intents 8 reads only the flow pages. Known = the plan's
+// flows (their routes are wired after this page is written) plus every flow
+// already routed (a page job's flow the plan file here does not know yet).
+// No plan: nothing is known at this point, nothing is judged.
+{
+  const PLAN_FLOWS = ["hotelpraeferenz-abgeben"];
+  if (PLAN_FLOWS !== null) {
+    const known = new Set(PLAN_FLOWS);
+    for (const f of ['src/App.tsx', 'src/config/intents.ts']) {
+      if (!existsSync(f)) continue;
+      for (const m of readFileSync(f, 'utf8').matchAll(/['"`]\/?intents\/([a-z0-9-]+)['"`]/g)) known.add(m[1]);
+    }
+    const walk = (dir) => {
+      let out = [];
+      if (!existsSync(dir)) return out;
+      for (const n of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, n.name);
+        if (n.isDirectory()) { if (!['intents', 'public', 'ui'].includes(n.name)) out = out.concat(walk(full)); }
+        else if (/\.tsx?$/.test(n.name) && !n.name.endsWith('.example.tsx')) out.push(full);
+      }
+      return out;
+    };
+    const files = [...new Set([FILE, ...walk('src/pages'), ...walk('src/components/custom'), ...walk('src/components/overview')])]
+      .filter(f => f === FILE || existsSync(f));
+    const dead = [];
+    for (const file of files) {
+      const raw = file === FILE ? src : readFileSync(file, 'utf8');
+      const text = file === FILE ? code : stripCommentsKeepLayout(raw);
+      const rawLines = raw.split('\n');
+      for (const m of text.matchAll(/#\/intents\/([a-z0-9-]+)/g)) {
+        if (known.has(m[1])) continue;
+        const line = text.slice(0, m.index).split('\n').length;
+        dead.push(`${file === FILE ? '' : file + ' '}line ${line}: ${(rawLines[line - 1] || '').trim()}`);
+      }
+    }
+    if (dead.length) {
+      const list = [...known].map(s => `'#/intents/${s}'`).join(', ') || 'none';
+      errors.push(`A link to a flow that does not exist — it leads to „Diese Seite gibt es nicht“. The flows of this application are: ${list}. Link only to these; a task without a flow is built INTO this page (choices as filters, the matching records as a list, a click opens the record):\n  ` + dead.join('\n  '));
+    }
+  }
+}
+
 // 26. The overview writes only what the plan lets it write itself
 // (plan.dashboard.writes — a drag that moves a stay, a button that flips a
 // flag). Audit 23.10.2026: the overview moved bookings and set „An Besitzer
 // gesendet“ with no plan and no line on „Deine Anwendung“. A plan from
 // before that date has no list (null): warn, never fail.
+// G-4 (04.11.2026): every file under src/pages (not the flows' and public
+// pages — their gates hold them) and under src/components/custom and
+// src/components/overview, and a payload kept in a variable
+// (`const patch = { status: 'x' }; updateXEntry(id, patch)`) is read too.
 {
-  const ALLOWED = {};
+  const ALLOWED = null;
   const callRe = /\b((?:update|create|delete)\w+Entry)\s*\(/g;
-  let m;
+  const walk = (dir) => {
+    let out = [];
+    if (!existsSync(dir)) return out;
+    for (const n of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, n.name);
+      if (n.isDirectory()) { if (!['intents', 'public', 'ui'].includes(n.name)) out = out.concat(walk(full)); }
+      else if (/\.tsx?$/.test(n.name) && !n.name.endsWith('.example.tsx')) out.push(full);
+    }
+    return out;
+  };
+  const files = [...new Set([FILE, ...walk('src/pages'), ...walk('src/components/custom'), ...walk('src/components/overview')])]
+    .filter(f => f === FILE || existsSync(f));
   const bad = [];
-  while ((m = callRe.exec(code))) {
-    const name = m[1];
-    const line = code.slice(0, m.index).split('\n').length;
-    if (!name.startsWith('update')) {
-      bad.push(`${name} — the overview never creates or deletes records itself (open crud.<entity>.openCreate / the record overlay)\n    line ${line}: ${dashLines[line - 1]}`);
-      continue;
-    }
-    let depth = 0, j = m.index + m[0].length - 1;
-    for (; j < code.length; j++) {
-      if (code[j] === '(') depth++;
-      else if (code[j] === ')' && --depth === 0) break;
-    }
-    const args = code.slice(m.index + m[0].length, j);
-    const keys = [];
-    for (const k of args.matchAll(/[{,]\s*(\w+)\s*(?::|(?=[,}]))/g)) keys.push(k[1]);
-    const allowed = ALLOWED === null ? { entity: name, fields: [] } : (ALLOWED[name] || { entity: name, fields: [] });
-    const extra = keys.filter(k => !allowed.fields.includes(k));
-    if (extra.length) {
-      const only = ALLOWED === null ? 'no plan decided this yet' : `the plan lets this page write only: ${allowed.fields.length ? allowed.fields.join(', ') : 'nothing'}`;
-      bad.push(`${allowed.entity}: ${extra.join(', ')} — ${only}\n    line ${line}: ${dashLines[line - 1]}`);
+  for (const file of files) {
+    const raw = file === FILE ? src : readFileSync(file, 'utf8');
+    const text = file === FILE ? code : stripCommentsKeepLayout(raw);
+    const rawLines = raw.split('\n');
+    const where = file === FILE ? '' : `${file} `;
+    // a payload kept in a variable: const patch = { … } / const patch: X = { … }
+    const literalOf = (ident) => {
+      const decl = new RegExp(`\\b(?:const|let|var)\\s+${ident}\\s*(?::[^=]+)?=\\s*\\{`).exec(text);
+      if (!decl) return null;
+      let depth = 0, j = decl.index + decl[0].length - 1;
+      for (; j < text.length; j++) {
+        if (text[j] === '{') depth++;
+        else if (text[j] === '}' && --depth === 0) break;
+      }
+      return text.slice(decl.index + decl[0].length - 1, j + 1);
+    };
+    let m;
+    callRe.lastIndex = 0;
+    while ((m = callRe.exec(text))) {
+      const name = m[1];
+      const line = text.slice(0, m.index).split('\n').length;
+      if (!name.startsWith('update')) {
+        bad.push(`${where}${name} — the overview never creates or deletes records itself (open crud.<entity>.openCreate / the record overlay)\n    line ${line}: ${rawLines[line - 1]}`);
+        continue;
+      }
+      let depth = 0, j = m.index + m[0].length - 1;
+      for (; j < text.length; j++) {
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')' && --depth === 0) break;
+      }
+      const args = text.slice(m.index + m[0].length, j);
+      let payload = args;
+      // second argument an identifier → its object literal in this file
+      const second = /^[^,]*,\s*([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(args.trim());
+      if (second && !/[{]/.test(args)) payload = literalOf(second[1]) ?? '';
+      const keys = [];
+      for (const k of payload.matchAll(/[{,]\s*(\w+)\s*(?::|(?=[,}]))/g)) keys.push(k[1]);
+      const allowed = ALLOWED === null ? { entity: name, fields: [] } : (ALLOWED[name] || { entity: name, fields: [] });
+      const extra = keys.filter(k => !allowed.fields.includes(k));
+      if (extra.length) {
+        const only = ALLOWED === null ? 'no plan decided this yet' : `the plan lets this page write only: ${allowed.fields.length ? allowed.fields.join(', ') : 'nothing'}`;
+        bad.push(`${where}${allowed.entity}: ${extra.join(', ')} — ${only}\n    line ${line}: ${rawLines[line - 1]}`);
+      }
     }
   }
   if (bad.length) {
@@ -618,6 +750,278 @@ if (gridIdx >= 0) {
     const missing = [...wanted].filter(n => !new RegExp(`export\\s+(?:type\\s+|interface\\s+|const\\s+|function\\s+)?${n}\\b`).test(typesSrc));
     if (missing.length) {
       errors.push(`${TYPES} no longer exports ${missing.join(', ')} — the file is GENERATOR-owned; restore it (run Update) instead of re-implementing it in place. The dialogs import these by name.`);
+    }
+  }
+}
+
+// 27. A QR code to a public page is BUILT, never read from a record (Abnahme 5,
+// 04.11.2026: the beamer and the overview encoded a link field's seed value
+// „https://veranstaltung.example.com/…“ instead of the join page). The block
+// <PublicPageQr entity=… recordId=… /> (or usePublicPageLink) finds the
+// published page by its link_param. An error when the plan has such a page,
+// a warning otherwise (a QR of some other link may be meant).
+{
+  const LINK_ENTITIES = [];
+  const walkQr = (dir) => {
+    let out = [];
+    if (!existsSync(dir)) return out;
+    for (const n of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, n.name);
+      if (n.isDirectory()) { if (!['intents', 'public', 'ui'].includes(n.name)) out = out.concat(walkQr(full)); }
+      else if (/\.tsx?$/.test(n.name) && !n.name.endsWith('.example.tsx')) out.push(full);
+    }
+    return out;
+  };
+  const files = [...new Set([FILE, ...walkQr('src/pages'), ...walkQr('src/components/custom'), ...walkQr('src/components/overview')])]
+    .filter(f => f === FILE || existsSync(f));
+  const DATA = /\.fields\b|\bfields\s*\[|\bfield(?:Text|Lookup|Ref)\s*\(/;
+  const hits = [];
+  for (const file of files) {
+    const text = file === FILE ? code : stripCommentsKeepLayout(readFileSync(file, 'utf8'));
+    const exprs = [];
+    for (const m of text.matchAll(/<QrCode\b[^>]*?\bvalue=\{/g)) {
+      let depth = 1, j = m.index + m[0].length;
+      for (; j < text.length && depth > 0; j++) { if (text[j] === '{') depth++; else if (text[j] === '}') depth--; }
+      exprs.push([m.index, text.slice(m.index + m[0].length, j - 1)]);
+    }
+    for (const m of text.matchAll(/\bqrSvgString\(([^,)]*)/g)) exprs.push([m.index, m[1]]);
+    for (const [at, expr] of exprs) {
+      if (!DATA.test(expr)) continue;
+      const line = text.slice(0, at).split('\n').length;
+      hits.push(`${file}:${line}: ${expr.trim().slice(0, 120)}`);
+    }
+  }
+  if (hits.length) {
+    const msg = `A QR code encodes a value read from a record — a record's link field is not where visitors go (a seed holds a placeholder address). Use <PublicPageQr entity="<entity>" recordId={r.record_id} /> or usePublicPageLink(entity, id) from '@/components/widgets/PublicPageQr': it builds the join link of the published page whose link_param names the entity${LINK_ENTITIES.length ? ` (this plan: ${LINK_ENTITIES.join(', ')})` : ''}:\n  ` + hits.join('\n  ');
+    (LINK_ENTITIES.length ? errors : warnings).push(msg);
+  }
+  // 27b. EF-26 (Bau 16): two public pages open per event — the QR took the FIRST (the rating page)
+  // instead of the feedback page. With several link pages for one entity every QR names its page.
+  const LINK_PAGES = {};
+  const noPage = [];
+  for (const file of files) {
+    const text = file === FILE ? code : stripCommentsKeepLayout(readFileSync(file, 'utf8'));
+    for (const m of text.matchAll(/<PublicPageQr\b([^>]*)>|\busePublicPageLink\(([^)]*)\)/g)) {
+      const attrs = m[1] ?? m[2] ?? '';
+      const ent = (/entity=["']([\w]+)["']/.exec(attrs) || /^\s*['"]([\w]+)['"]/.exec(attrs) || [])[1];
+      if (!ent || (LINK_PAGES[ent] || []).length < 2) continue;
+      if (m[1] !== undefined ? /\bpage=/.test(attrs) : attrs.split(',').length >= 3) continue;
+      const line = text.slice(0, m.index).split('\n').length;
+      noPage.push(`${file}:${line}: ${ent} has the pages ${LINK_PAGES[ent].join(', ')} — say which one: page="<slug>"`);
+    }
+  }
+  // 27c. 26.11.2026: the plan's public pages have BOUND components (widgets/JoinQr) — a hand-named
+  // entity or slug is how a QR asked for a page that has no link to that entity. A warning: an
+  // overview written before the bound components must not block its next change.
+  const JOIN_PAGES = [];
+  if (JOIN_PAGES.length) {
+    const byHand = [];
+    for (const file of files) {
+      if (file.startsWith('src/pages/views/')) continue;   // gate 30b judges the plan's views
+      const text = file === FILE ? code : stripCommentsKeepLayout(readFileSync(file, 'utf8'));
+      for (const m of text.matchAll(/<PublicPageQr\b|\busePublicPageLink\(/g)) {
+        byHand.push(`${file}:${text.slice(0, m.index).split('\n').length}`);
+      }
+    }
+    if (byHand.length) {
+      warnings.push(`A QR / link to a public page is named by hand — use the plan's bound component (src/components/widgets/JoinQr.tsx) instead (${JOIN_PAGES.map(p => `<${p.component}${p.entity ? ' recordId={…}' : ''} /> → ${p.slug}`).join(', ')}):\n  ` + byHand.join('\n  '));
+    }
+  }
+  if (noPage.length) {
+    errors.push(`A QR code goes to the FIRST public page of its entity unless it names one — with several, pass page="<slug>" (<PublicPageQr entity="…" recordId={…} page="…" />, usePublicPageLink(entity, id, page)):\n  ` + noPage.join('\n  '));
+  }
+}
+
+// 33. Every link to a view for ONE record carries ?record= (EF-30) — or goes through viewHref(route, id).
+{
+  const RECORD_VIEW_PATHS = Object.values({});
+  if (RECORD_VIEW_PATHS.length) {
+    const walk33 = (dir) => {
+      let out = [];
+      if (!existsSync(dir)) return out;
+      for (const n of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, n.name);
+        if (n.isDirectory()) { if (!['intents', 'public', 'ui', 'views'].includes(n.name)) out = out.concat(walk33(full)); }
+        else if (/\.tsx?$/.test(n.name) && !n.name.endsWith('.example.tsx')) out.push(full);
+      }
+      return out;
+    };
+    const bare = [];
+    for (const file of [...new Set([FILE, ...walk33('src/pages'), ...walk33('src/components/custom'), ...walk33('src/components/overview')])].filter(f => f === FILE || existsSync(f))) {
+      const text = file === FILE ? code : stripCommentsKeepLayout(readFileSync(file, 'utf8'));
+      for (const p of RECORD_VIEW_PATHS) {
+        for (const m of text.matchAll(new RegExp(`#/${p.replace(/[/-]/g, c => '\\' + c)}(?![\\w-])(\\?record=)?`, 'g'))) {
+          if (m[1]) continue;
+          const line = text.slice(0, m.index).split('\n').length;
+          bare.push(`${file}:${line}: #/${p} without ?record=`);
+        }
+      }
+    }
+    if (bare.length) {
+      errors.push(`A view for ONE record is opened with its record — write viewHref('<route>', r.record_id) from '@/config/plan' (or #/<path>?record=\${id}); without it the view cannot know which one:\n  ` + bare.join('\n  '));
+    }
+  }
+}
+
+// 28. Every MANUAL tool of the plan that works on a record has a start on the
+// overview — a <ToolButton tool="<id>"> on that record's card or overlay (S-21,
+// Abnahme 6: the manual AI tool was only in „Alle Aktionen“; nobody found it).
+{
+  const MANUAL = {};
+  const walkTools = (dir) => {
+    let out = [];
+    if (!existsSync(dir)) return out;
+    for (const n of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, n.name);
+      if (n.isDirectory()) { if (!['intents', 'public', 'ui'].includes(n.name)) out = out.concat(walkTools(full)); }
+      else if (/\.tsx?$/.test(n.name) && !n.name.endsWith('.example.tsx')) out.push(full);
+    }
+    return out;
+  };
+  const all = [code, ...[...walkTools('src/pages'), ...walkTools('src/components/custom'), ...walkTools('src/components/overview')]
+    .filter(f => f !== FILE).map(f => stripCommentsKeepLayout(readFileSync(f, 'utf8')))].join('\n');
+  const missing = [];
+  for (const [entity, tools] of Object.entries(MANUAL)) {
+    for (const t of tools) {
+      if (!new RegExp(`<ToolButton\\b[^>]*\\btool=["'{\\s]*${t.id}["'}]`).test(all)) missing.push(`${t.id} (on ${entity}: <ToolButton tool="${t.id}" recordId={r.record_id} label={tx('${t.label}')} />)`);
+    }
+  }
+  if (missing.length) {
+    errors.push(`A manual tool of the plan has no start on the overview — put its button on the card or overlay footer of the record it works on (import { ToolButton } from '@/components/ToolButton'):\n  ` + missing.join('\n  '));
+  }
+}
+
+// Display views (src/pages/views, dashboard.views): every live read's filter is vSQL
+// the real server parses (check-vsql), and a read that fails is SAID on screen —
+// 0.0.502's beamer sent the plan's words as a filter, got 400 on every poll and
+// showed „Pause“ for good, because nothing read the hook's `error`.
+{
+  const VIEWS = 'src/pages/views';
+  const VIEW_EDITS = {};
+  const VIEW_QR = new Set([]);
+  const VIEW_JOIN = {};
+  const VIEW_COMPOSE = {};
+  const RECORD_VIEWS = {};
+  const walkViews = (dir) => {
+    let out = [];
+    if (!existsSync(dir)) return out;
+    for (const n of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, n.name);
+      if (n.isDirectory()) { if (!['ui'].includes(n.name)) out = out.concat(walkViews(full)); }
+      else if (/\.tsx?$/.test(n.name)) out.push(full);
+    }
+    return out;
+  };
+  if (existsSync(VIEWS)) {
+    for (const n of readdirSync(VIEWS).filter(f => f.endsWith('.tsx'))) {
+      const file = join(VIEWS, n);
+      const vsrc = readFileSync(file, 'utf8');
+      const lives = [...vsrc.matchAll(/(?:const|let)\s+(\w+)\s*=\s*useLiveRecords\(/g)].map(m => m[1]);
+      for (const v of lives) {
+        if (!new RegExp(`\\b${v}\\.error\\b`).test(vsrc)) {
+          // a warning: a view built before this rule must not block an update; the filter below is an error
+          warnings.push(`${file}: the live read \`${v}\` never shows \`${v}.error\` — when it fails and there are no rows, say so on screen (e.g. {${v}.error && ${v}.records.length === 0 && <p role="alert" data-live-error>…</p>}), never the empty state.`);
+        }
+      }
+      // 30. a view is BUILT, never left as the placeholder (EF-24, Bau 15: both views showed
+      // „Diese Ansicht wird noch gebaut.“ and a count, the build said done)
+      if (/KLAR_VIEW_PLACEHOLDER/.test(vsrc) && /Diese Ansicht wird noch gebaut\./.test(vsrc)) {
+        errors.push(`${file}: still the generated placeholder — build the view the plan orders (its header lists ROUTE, READS, SHOWS, EDITS, JOIN and the CONTRACT), then drop the placeholder sentence and the KLAR_VIEW_PLACEHOLDER token.`);
+      }
+      // 30b. the view's QR is BOUND to its page by the plan (26.11.2026, customer build 6b07feca…:
+      // `usePublicPageLink('interaktionen', id)` for a page without a link parameter found no page
+      // and the view said „noch nicht veröffentlicht“ over a published one)
+      const bind = VIEW_JOIN[file];
+      const vcode = stripCommentsKeepLayout(vsrc);
+      if (bind && !/KLAR_VIEW_PLACEHOLDER/.test(vsrc)) {
+        const bound = new RegExp(`<${bind.component}\\b|\\b${bind.hook}\\(`).test(vcode);
+        const byHand = /<PublicPageQr\b|\busePublicPageLink\(/.test(vcode);
+        const place = `<${bind.component}${bind.entity ? ' recordId={<id of the ' + bind.entity + ' record>}' : ''} /> (exported by src/components/widgets/JoinQr.tsx)`;
+        if (!bound && byHand && !bind.entity && !new RegExp(`['"]${bind.slug}['"]`).test(vcode)) {
+          errors.push(`${file}: the QR is asked for by an entity, but the plan's page „${bind.slug}“ is one link for everybody (no link parameter) — no page will match and the view shows „noch nicht veröffentlicht“. Place ${place}; it takes no entity and no record.`);
+        } else if (!bound && byHand) {
+          warnings.push(`${file}: the QR names its page by hand — the plan binds this view to „${bind.slug}“: place ${place}.`);
+        } else if (!bound) {
+          errors.push(`${file}: the plan's view shows a QR code — place ${place}; never a record's link field, never <QrCode value=…> by hand.`);
+        }
+      } else if (VIEW_QR.has(file) && !/\b(?:PublicPageQr|usePublicPageLink)\b/.test(vcode)) {
+        errors.push(`${file}: the plan's view shows a QR code — build it from the public page: <PublicPageQr entity="…" recordId={…} /> (import { PublicPageQr } from '@/components/widgets/PublicPageQr'), never from a record's link field.`);
+      }
+      // 34. EF-28: the editor keeps its own height — a container around it that may shrink
+      // (min-h-0) lets the textarea run over the next block and cover its buttons; flex-1
+      // without shrink-0 is a warning. Only plain HTML containers are read (no arrows in them).
+      {
+        const code34 = stripCommentsKeepLayout(vsrc);
+        for (const ed of code34.matchAll(/<ViewTextEditor\b/g)) {
+          const before = code34.slice(0, ed.index);
+          const stack = [];
+          for (const t of before.matchAll(/<(\/?)(div|section|main|article|aside|header|footer)\b([^<>]*?)(\/?)>/g)) {
+            if (t[4]) continue;                     // self-closing
+            if (t[1]) { const i = stack.map(s => s.tag).lastIndexOf(t[2]); if (i >= 0) stack.splice(i); continue; }
+            stack.push({ tag: t[2], attrs: t[3], at: t.index });
+          }
+          const line = before.split('\n').length;
+          for (const s of stack) {
+            const cls = (/className=["'`{]([^"'`}]*)/.exec(s.attrs) || [])[1] || '';
+            if (/(^|\s)min-h-0(\s|$)/.test(cls)) {
+              errors.push(`${file}:${line}: ViewTextEditor sits in a <${s.tag}> with min-h-0 — that container may shrink below the editor's minimum height and the textarea covers what follows; drop min-h-0 (or give the container overflow-y-auto)`);
+              break;
+            }
+            if (/(^|\s)flex-1(\s|$)/.test(cls) && !/(^|\s)shrink-0(\s|$)/.test(cls) && !/overflow-(y-)?auto/.test(cls)) {
+              warnings.push(`${file}:${line}: ViewTextEditor sits in a <${s.tag}> with flex-1 and no shrink-0 — on a short screen it can shrink below the editor; add shrink-0 or overflow-y-auto`);
+              break;
+            }
+          }
+        }
+      }
+      // 32. a view for ONE record reads ?record= and never takes the first row app-wide (EF-30, Bau 18:
+      // the QR view showed another event's question because the overview opened it without ?record=)
+      if (RECORD_VIEWS[file]) {
+        const code = stripCommentsKeepLayout(vsrc);
+        if (!/get\(\s*['"]record['"]\s*\)/.test(code)) {
+          errors.push(`${file}: this view shows ONE record — read it from the address (new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('record')) and say „Bitte über die Übersicht öffnen“ without it.`);
+        }
+        if (/\.records\[0\]/.test(code) && !/\blimit\s*:\s*1\b/.test(code)) {
+          errors.push(`${file}: \`records[0]\` picks the first record app-wide — this view shows the record ?record= names (records.find(r => r.record_id === pinned)).`);
+        }
+      }
+      // 31b. „Neu zusammenführen“ reads its sources again (26.11.2026: a view loads its lists once,
+      // the click composed from that state and a feedback that had arrived since was never in the text)
+      {
+        const vc = stripCommentsKeepLayout(vsrc);
+        if (/<ViewTextEditor\b/.test(vc) && /\bcompose=\{/.test(vc) && !/\brefresh=\{/.test(vc)) {
+          errors.push(`${file}: the composing <ViewTextEditor> has no \`refresh\` — pass the reads' reload so „Neu zusammenführen“ composes from what is there NOW: refresh={() => Promise.all([a.reload(), b.reload()])} (every useLiveRecords the compose reads).`);
+        }
+      }
+      // 31. a view that composes its text (N2): compose is filled, and something opens it in a new tab
+      if (VIEW_COMPOSE[file]) {
+        if (/compose=\{\(\)\s*=>\s*null\}/.test(vsrc)) {
+          errors.push(`${file}: compose is still the placeholder's \`() => null\` — build the text from the reads as the COMPOSE line says (null only while a read is loading).`);
+        }
+        const path = VIEW_COMPOSE[file];
+        const opener = [...walkViews('src/pages'), ...walkViews('src/components/custom'), ...walkViews('src/components/overview')]
+          .filter(f => !f.startsWith(VIEWS)).some(f => {
+            const t = readFileSync(f, 'utf8');
+            return t.includes(`#/${path}?record=`) && /target=["']_blank["']/.test(t);
+          });
+        if (!opener) {
+          errors.push(`${file}: nothing opens this view — the card button is a real link that opens it in a new tab: <a href={\`#/${path}?record=\${r.record_id}\`} target="_blank" rel="noopener">…</a> (never window.open after an await).`);
+        }
+      }
+      // 29. a text the plan lets the person edit ON this view (dashboard.views[].edits, Bau 10:
+      // the merged text was read-only behind an „Bearbeiten“ dialog) keeps its generated editor
+      for (const f of (VIEW_EDITS[file] || [])) {
+        if (!new RegExp(`<ViewTextEditor\\b[\\s\\S]{0,1500}?\\bfield=["'{\\s]*${f}["'}]`).test(vsrc)) {
+          errors.push(`${file}: the plan lets the person edit '${f}' on this view — render <ViewTextEditor field="${f}" recordId={…} value={…} save={…} /> (import { ViewTextEditor } from '@/components/blocks/ViewTextEditor') on the record the view shows; never a read-only text with an edit dialog.`);
+        }
+      }
+      if (/useLiveRecords\(/.test(vsrc) && existsSync('scripts/check-vsql.mjs')) {
+        const r = spawnSync('node', ['scripts/check-vsql.mjs', file], { encoding: 'utf8', env: process.env });
+        if (r.status !== 0) {
+          const lines = `${r.stdout || ''}${r.stderr || ''}`.split('\n').filter(l => l.startsWith('ERROR:')).map(l => l.slice(6).trim());
+          for (const l of lines.length ? lines : [`check-vsql red for ${file}`]) errors.push(l);
+        }
+      }
     }
   }
 }

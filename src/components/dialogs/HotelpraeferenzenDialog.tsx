@@ -14,7 +14,7 @@
  *  ✓ useState<HotelpraeferenzenDialogDefaults | undefined>(undefined)
  */
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import type { Hotelpraeferenzen, Hotels } from '@/types/app';
+import type { Hotelpraeferenzen, Hotels, CreateHotelpraeferenzen } from '@/types/app';
 import { APP_IDS } from '@/types/app';
 import { extractRecordId, createRecordUrl, cleanFieldsForApi, extractRecordIds, getUserProfile, LivingAppsService } from '@/services/livingAppsService';
 import {
@@ -25,10 +25,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import type { ComputedContext } from '@/config/form-enhancements/types';
-import { applyFieldOrder, flattenFieldOrder, applyDefaults, evalComputed, numberInputProps, clampNumberValue, classifyComputed, extractApplookupRefs, mergeApplookupRefs, resolveApplookupRef } from '@/config/form-enhancements/types';
+import { applyFieldOrder, flattenFieldOrder, applyDefaults, evalComputed, numberInputProps, clampNumberValue, classifyComputed, extractApplookupRefs, mergeApplookupRefs, resolveApplookupRef, dialogLabel, dropHidden } from '@/config/form-enhancements/types';
 import { formEnhancements, computedDeps, computedApplookupRefs } from '@/config/form-enhancements/Hotelpraeferenzen';
 import { AttachmentsSection } from '@/components/AttachmentsSection';
 import { requiredMessage } from '@/lib/journey/messages';
+import { displayNameOf } from '@/lib/journey/rules';
 import { t, appLabel, fieldLabel, lookupLabel, localeTag, CURRENCY } from '@/i18n';
 import { Textarea } from '@/components/ui/textarea';
 import { Combobox, MultiCombobox } from '@/components/Combobox';
@@ -109,6 +110,7 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
   }
   // Fields the plan assigns to a tool (empty without a plan).
   const SYSTEM_ASSIGNED: string[] = [];
+  const PLAN_CREATE_PRESETS: Partial<CreateHotelpraeferenzen> = {};
   const [showErrors, setShowErrors] = useState(false);
   const REQUIRED_FIELDS = ['vorname', 'nachname'] as const;
   const missingRequired = REQUIRED_FIELDS.filter(k => {
@@ -166,7 +168,7 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
 
   useEffect(() => {
     if (open) {
-      setFields(applyDefaults(normalizedDefaults ?? {}, formEnhancements.defaults) as Partial<Hotelpraeferenzen['fields']>);
+      setFields(applyDefaults({ ...(recordId ? {} : normalizeDefaults(PLAN_CREATE_PRESETS)), ...(normalizedDefaults ?? {}) }, formEnhancements.defaults) as Partial<Hotelpraeferenzen['fields']>);
       setPreview(null);
       setScanSuccess(false);
       setAiText('');
@@ -342,17 +344,21 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
     }
   }, []);
 
-  const DIALOG_INTENT = defaultValues
-    ? t('edit_entity', { entity: appLabel('hotelpraeferenzen') })
-    : t('new_entity', { entity: appLabel('hotelpraeferenzen') });
+  // EDIT is a record, not a prefill: openCreate(defaults) used to read „bearbeiten“
+  // (acceptance 4, L-42) because the title keyed on defaultValues
+  const DIALOG_INTENT = recordId
+    ? (formEnhancements.title?.edit ?? t('edit_entity', { entity: appLabel('hotelpraeferenzen') }))
+    : (formEnhancements.title?.create ?? t('new_entity', { entity: appLabel('hotelpraeferenzen') }));
+  // the dialog's word for a field — the config may rename it (S-3)
+  const labelFor = (k: string) => dialogLabel(formEnhancements, k, fieldLabel('hotelpraeferenzen', k));
 
   const fieldBlocks: Record<string, React.ReactNode> = {
     'vorname': (
       <div key="vorname" className="space-y-1.5">
-        <Label htmlFor="vorname">{fieldLabel('hotelpraeferenzen', 'vorname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
+        <Label htmlFor="vorname">{labelFor('vorname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Input
           id="vorname"
-          placeholder="z. B. Anna"
+          placeholder=""
           value={fields.vorname ?? ''}
           onChange={e => setFields(f => ({ ...f, vorname: e.target.value }))}
           required
@@ -364,10 +370,10 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
     ),
     'nachname': (
       <div key="nachname" className="space-y-1.5">
-        <Label htmlFor="nachname">{fieldLabel('hotelpraeferenzen', 'nachname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
+        <Label htmlFor="nachname">{labelFor('nachname')} <span className="text-destructive" aria-hidden="true">*</span></Label>
         <Input
           id="nachname"
-          placeholder="z. B. Müller"
+          placeholder=""
           value={fields.nachname ?? ''}
           onChange={e => setFields(f => ({ ...f, nachname: e.target.value }))}
           required
@@ -379,13 +385,13 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
     ),
     'hotels_gemocht': (
       <div key="hotels_gemocht" className="space-y-1.5">
-        <Label htmlFor="hotels_gemocht">{fieldLabel('hotelpraeferenzen', 'hotels_gemocht')}</Label>
+        <Label htmlFor="hotels_gemocht">{labelFor('hotels_gemocht')}</Label>
         <MultiCombobox
           id="hotels_gemocht"
-          placeholder="Welche Hotels gefallen dir?"
+          placeholder=""
           items={hotelsListAll.map(r => ({
             id: r.record_id,
-            label: String(r.fields.hotel_name ?? r.record_id),
+            label: displayNameOf('hotels', r.fields as Record<string, unknown>) || r.record_id,
           }))}
           values={extractRecordIds(fields.hotels_gemocht)}
           onChange={ids => setFields(f => ({ ...f, hotels_gemocht: ids.length ? ids.map(id => createRecordUrl(APP_IDS.HOTELS, id)) as any : undefined }))}
@@ -396,13 +402,13 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
     ),
     'hotels_nicht_gemocht': (
       <div key="hotels_nicht_gemocht" className="space-y-1.5">
-        <Label htmlFor="hotels_nicht_gemocht">{fieldLabel('hotelpraeferenzen', 'hotels_nicht_gemocht')}</Label>
+        <Label htmlFor="hotels_nicht_gemocht">{labelFor('hotels_nicht_gemocht')}</Label>
         <MultiCombobox
           id="hotels_nicht_gemocht"
-          placeholder="Welche Hotels eher nicht?"
+          placeholder=""
           items={hotelsListAll.map(r => ({
             id: r.record_id,
-            label: String(r.fields.hotel_name ?? r.record_id),
+            label: displayNameOf('hotels', r.fields as Record<string, unknown>) || r.record_id,
           }))}
           values={extractRecordIds(fields.hotels_nicht_gemocht)}
           onChange={ids => setFields(f => ({ ...f, hotels_nicht_gemocht: ids.length ? ids.map(id => createRecordUrl(APP_IDS.HOTELS, id)) as any : undefined }))}
@@ -412,7 +418,15 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
       </div>
     ),
   };
-  const orderedFields = applyFieldOrder(Object.keys(fieldBlocks), formEnhancements.fieldOrder);
+  // Fields this dialog never shows: the config's `hidden` and the fields the
+  // OVERVIEW changes with its own button (plan.dashboard.writes, how: button —
+  // a control, not a form value; S-3). A required field stays visible.
+  const DASHBOARD_BUTTON_FIELDS: string[] = [];
+  const ALWAYS_SHOWN: string[] = ['vorname', 'nachname'];
+  // the values the plan's create flow sets itself (fixed:…): preset on create and
+  // not asked — the dialog is the record's door, the flow's rule still holds (S-12)
+  const HIDDEN = new Set<string>([...(formEnhancements.hidden ?? []), ...DASHBOARD_BUTTON_FIELDS, ...(recordId ? [] : Object.keys(PLAN_CREATE_PRESETS))].filter(k => !ALWAYS_SHOWN.includes(k)));
+  const orderedFields = dropHidden(applyFieldOrder(Object.keys(fieldBlocks), formEnhancements.fieldOrder), HIDDEN);
   const orderedFieldsKey = orderedFields.map((it) => typeof it === 'string' ? it : it.row.join('+')).join(',');
 
   // Render-Modell für Computed-Felder:
@@ -553,7 +567,7 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
                 ${scanning
                   ? 'border-primary/40 bg-primary/5'
                   : scanSuccess
-                    ? 'border-green-500/40 bg-green-50/50 dark:bg-green-950/20'
+                    ? 'border-green-500/40 bg-green-50/50'
                     : dragOver
                       ? 'border-primary bg-primary/10 scale-[1.01]'
                       : 'border-muted-foreground/25 hover:border-primary/50 hover:bg-muted/50'
@@ -572,11 +586,11 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
                 </div>
               ) : scanSuccess ? (
                 <div className="flex flex-col items-center justify-center py-8 gap-3">
-                  <div className="h-14 w-14 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-                    <IconCircleCheck className="h-7 w-7 text-green-600 dark:text-green-400" />
+                  <div className="h-14 w-14 rounded-full bg-green-100 flex items-center justify-center">
+                    <IconCircleCheck className="h-7 w-7 text-green-600" />
                   </div>
                   <div className="text-center">
-                    <p className="text-sm font-medium text-green-700 dark:text-green-400">{t('scan_success')}</p>
+                    <p className="text-sm font-medium text-green-700">{t('scan_success')}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">{t('scan_success_sub')}</p>
                   </div>
                 </div>
@@ -693,7 +707,7 @@ export function HotelpraeferenzenDialog({ open, onClose, onSubmit, defaultValues
                 if (SYSTEM_ASSIGNED.includes(k) && !recordId) {
                   return (
                     <div key={k} className="space-y-1.5 min-w-0">
-                      <Label>{fieldLabel('hotelpraeferenzen', k)}</Label>
+                      <Label>{labelFor(k)}</Label>
                       <p className="text-sm text-muted-foreground">{t('assigned_by_system')}</p>
                     </div>
                   );

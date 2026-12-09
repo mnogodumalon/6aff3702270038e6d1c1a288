@@ -181,7 +181,7 @@ if (!isPublic) {
 // a bare generator tree (a local test project) says so instead of failing.
 const hasPrimitives = existsSync(resolve('src/components/ui')) || Boolean(process.env.RENDER_SMOKE_ALIASES);
 if (!isPublic && problems.length === 0 && hasPrimitives) {
-  const sm = spawnSync('node', ['scripts/render-smoke.mjs', '--staged', rel], { encoding: 'utf8', env: process.env, timeout: 240000 });
+  const sm = spawnSync('node', ['scripts/render-smoke.mjs', '--staged', rel, '--certain-only'], { encoding: 'utf8', env: process.env, timeout: 240000 });
   if (sm.stdout) process.stdout.write(sm.stdout);
   if (sm.stderr) process.stderr.write(sm.stderr);
   if (sm.status !== 0) problems.push('scripts/render-smoke.mjs red');

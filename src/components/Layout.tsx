@@ -2,7 +2,6 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { useState, useEffect, useRef } from 'react';
 import { IntentsNav } from '@/components/IntentsNav';
-import { ActionsSidebar } from '@/components/ActionsSidebar';
 import { Button } from '@/components/ui/button';
 import { VersionCheck } from '@/components/VersionCheck';
 import { PlanNotice } from '@/components/PlanNotice';
@@ -14,6 +13,13 @@ const APP_ID = '6aff36f578dc5a72a6d8442c';
 const APPGROUP_ID = '6aff3702270038e6d1c1a288';
 
 const IS_EMBED = new URLSearchParams(window.location.search).has('embed') || window.navigator.userAgent.startsWith('LivingAppsMobile');
+
+// Workbench nav row → the first path segment it stands for (routes in App.tsx).
+const WORKBENCH_ROWS: ReadonlyArray<readonly [string, string]> = [
+  ['la-klar-files-nav', 'dateien'],
+  ['la-klar-tools-nav', 'werkzeuge'],
+  ['la-klar-public-pages-nav', 'oeffentliche-seiten'],
+];
 
 export function Layout() {
   const navigate = useNavigate();
@@ -72,7 +78,7 @@ export function Layout() {
       }
       // #d24601 = text-action-orange-dark der Widget-Library (here-Optik)
       style.textContent = onDashboard
-        ? 'a { color: #d24601 !important; font-weight: 500; cursor: default; }'
+        ? 'a { color: var(--nav-here, #d24601) !important; font-weight: 500; cursor: default; }'
         : '';
       return true;
     };
@@ -80,6 +86,37 @@ export function Layout() {
     const timer = window.setInterval(() => { if (apply()) window.clearInterval(timer); }, 250);
     return () => window.clearInterval(timer);
   }, [onDashboard]);
+
+  // Workbench rows (PLAN Q4, O7): the host sets `active`, the row only renders
+  // it — the same rule as the platform shell, which has a content widget for
+  // it; here Layout is the host. Imperative (toggleAttribute) like the shell:
+  // the rows are custom elements of the embeds, not React's.
+  const section = location.pathname.split('/')[1] ?? '';
+  useEffect(() => {
+    for (const [tag, path] of WORKBENCH_ROWS) {
+      for (const el of document.querySelectorAll(tag)) el.toggleAttribute('active', section === path);
+    }
+  }, [section]);
+
+  // Links inside the Klar elements' shadow DOM ask first (cancelable
+  // nav:action-request {meta:{href}}, bubbles + composed) and only navigate
+  // themselves when nobody answers. Hash links of this SPA become a router
+  // navigation (no reload of the chrome), and on mobile the drawer closes after
+  // a row was chosen, like IntentsNav does.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const href = (e as CustomEvent<{ meta?: { href?: string } }>).detail?.meta?.href;
+      if (typeof href !== 'string' || !href.startsWith('#/')) return;
+      e.preventDefault();
+      navigate(href.slice(1));
+      if (window.matchMedia('(max-width: 767.98px)').matches) {
+        const drawer = e.composedPath().find((n): n is HTMLElement => n instanceof HTMLElement && n.localName === 'la-drawer');
+        drawer?.setAttribute('collapsed', '');
+      }
+    };
+    document.addEventListener('nav:action-request', handler);
+    return () => document.removeEventListener('nav:action-request', handler);
+  }, [navigate]);
 
   return (
     // Der body ist das App-Frame-Grid (Vorgabe Widget-Team, s. index.css):
@@ -89,6 +126,10 @@ export function Layout() {
     <div className="contents">
       {!IS_EMBED && (
         <la-header-bar-widget title={appgroupLabel()} app-id={APP_ID}>
+          {/* „Assistent“ (PLAN C9, E13): opens the chat — in the dock on the
+              workbench pages, floating under the switch everywhere else. The
+              header's slot `actions`, as in the platform shell. */}
+          <la-klar-assistant-toggle slot="actions" appgroup-id={APPGROUP_ID} />
           {/* app-id auch am Menü selbst: erst mit eigenem App-Kontext zeigt
               es die Einstellungs-Sektion (Benutzerverwaltung, Datenansicht,
               Klar KI, App kopieren, Anleitung, Struktur). */}
@@ -119,52 +160,34 @@ export function Layout() {
           mit Hover-Peek. Mobil ein Fixed-Overlay (verlässt das Grid). */}
       {!IS_EMBED && (
         <la-drawer ref={drawerRef}>
-          {/* Darstellung-Umschalter — identisch zur Datenverwaltung: der
-              Dashboard-Eintrag (la-dashboard-link-widget) und die App-Liste
-              der Gruppe (la-app-group-nav-widget → /gateway-Listenseiten). */}
-          <la-nav-section type="secondary" label={t('display_section')}>
+          {/* Inhalte — the platform shell's groups (PLAN C1, react-webcomponents
+              apps/shell/index.html): the dashboard entry (la-dashboard-link-widget),
+              the app list of the group (la-app-group-nav-widget → /gateway list
+              pages) and the Workbench row „Dateien“ (actions-agent embed). The
+              Klar rows decide label, link, badge and `hidden` themselves; Layout
+              only sets `active` (effect above). */}
+          <la-nav-section type="secondary" label={t('content_section')}>
             <la-dashboard-link-widget ref={dashboardLinkRef} app-id={APP_ID} />
             {/* dense = kleinere Unterpunkt-Schrift (setzt --la-nav-text-size
                 im Sektions-Shadow) — exakt wie die Datenverwaltung im Gateway. */}
             <la-nav-section type="primary" label={t('data_management')} icon="IconMenu2" dense="">
               <la-app-group-nav-widget group-id={APPGROUP_ID} />
             </la-nav-section>
+            <la-klar-files-nav appgroup-id={APPGROUP_ID} />
           </la-nav-section>
 
-          {/* Abläufe — a section like the platform's own lists: one row per
-              flow, the gear row 'Abläufe verwalten' last. Creating, changing
-              and removing flows happens on that page, as 'Seiten verwalten'
-              does for public pages. */}
-          <la-nav-section type="secondary" label={t('intents_heading')}>
-            <IntentsNav />
-          </la-nav-section>
-
-          {/* Aktionen and Dateien — the platform's own widgets, as in the UL4
-              sidebar: la-actions-widget lists the app group's actions from the
-              actions-agent (row = run, code and description buttons, the last
-              row 'Alle Aktionen' opens the full list); la-action-files-widget
-              lists files those actions produced and hides itself — section
-              included — while there are none. Below the widget one more row,
-              'Werkzeuge' (ActionsSidebar), opens the assistant's drawer
-              (<la-klar-assistant actions-open>) — the only place with run,
-              files, triggers, last run, versions and chat per action; the
-              widget alone had lost that entry point in 0.0.386 (0.0.407).
-              New actions are created in the assistant's chat. */}
-          <la-nav-section type="secondary" label={t('actions_section')}>
-            <la-actions-widget group-id={APPGROUP_ID} />
-            <ActionsSidebar />
-          </la-nav-section>
-          <la-nav-section type="secondary" label={t('files_section')}>
-            <la-action-files-widget group-id={APPGROUP_ID} />
-          </la-nav-section>
-
-          {/* Öffentliche Seiten — the platform's own widget, the very element
-              the UL4 template's sidebar renders: it reads this dashboard's
-              public-pages.json, lists every published page (globe icon, opens
-              in a new tab) and ends with the gear row 'Seiten verwalten' →
-              #/verwaltung/oeffentliche-seiten. */}
-          <la-nav-section type="secondary" label={t('ppn_heading')}>
-            <la-public-pages-widget group-id={APPGROUP_ID} />
+          {/* Produktivität: the flows, then the Workbench rows „Werkzeuge“
+              (actions-agent embed) and „Öffentliche Seiten“ (claude-service
+              embed). The flows stay this dashboard's own IntentsNav (PLAN C8:
+              one row per flow, 'Abläufe verwalten', 'Deine Anwendung'), folded
+              into a primary section like the Datenverwaltung — the shell shows
+              the same flows as the expandable row la-klar-flows-nav. */}
+          <la-nav-section type="secondary" label={t('productivity_section')}>
+            <la-nav-section type="primary" label={t('intents_heading')} icon="IconRoute" dense="">
+              <IntentsNav />
+            </la-nav-section>
+            <la-klar-tools-nav appgroup-id={APPGROUP_ID} />
+            <la-klar-public-pages-nav appgroup-id={APPGROUP_ID} />
           </la-nav-section>
 
           {/* Sticky Footer, ganz unten: die Version als Meta-Zeile (kein
@@ -188,7 +211,9 @@ export function Layout() {
       {/* center = eigener Scroll-Container (min-h-0 + overflow-y-auto, wie
           <main> auf den Plattform-Seiten); der Drawer links bleibt stehen. */}
       <div className="[grid-area:center] min-w-0 min-h-0 overflow-y-auto">
-        <main className={`max-w-screen-2xl ${IS_EMBED ? "p-2 lg:p-4" : "p-6 lg:p-8"}`}>
+        {/* --la-page-vpadding = the vertical padding; the workbench pages'
+            sticky dock (WorkbenchPage.tsx) keeps that distance, as in the shell. */}
+        <main className={`max-w-screen-2xl ${IS_EMBED ? "p-2 lg:p-4 [--la-page-vpadding:0.5rem] lg:[--la-page-vpadding:1rem]" : "p-6 lg:p-8 [--la-page-vpadding:1.5rem] lg:[--la-page-vpadding:2rem]"}`}>
           {authError ? (
             <div className="flex flex-col items-center justify-center py-24 gap-4">
               <div className="w-12 h-12 rounded-2xl bg-destructive/10 flex items-center justify-center">

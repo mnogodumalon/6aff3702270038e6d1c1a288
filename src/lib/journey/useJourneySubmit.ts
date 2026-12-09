@@ -16,8 +16,10 @@
  * SuccessStep accepts, so the success screen can never render from a refetched
  * list or a half-written journey. The draft is cleared at that moment.
  */
-import { useCallback, useRef, useState } from 'react';
-import { clearJourneyDraft } from './draft';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { clearJourneyDraft, journeyDraftClaimed, readJourneyExtra, writeJourneyExtra } from './draft';
+import { isEmptyValue, labelOf } from './rules';
+import { tx } from '@/i18n';
 import { JourneyPortError, canUpdate, type JourneyPort, type JourneyRecord } from './port';
 import type { EntityKey } from './rules';
 import type { FormValues, StepForm, SummaryItem } from './useStepForm';
@@ -107,6 +109,14 @@ export interface JourneySubmit {
   readonly submitting: boolean;
   readonly done: boolean;
   readonly error: Error | null;
+  /** The last attempt failed for want of a network (P-14): the entries and the
+   *  done steps are kept, the runner sends again by itself once the browser
+   *  is back online. */
+  readonly offline: boolean;
+  /** EF-42: the door answered 429 (a hall full of phones) — the input stays, the send repeats
+   *  by itself after `limitedUntil` (Retry-After, else 5/10/20/40 s). */
+  readonly limited: boolean;
+  readonly limitedUntil: number | null;
   readonly result: JourneyResult | null;
   readonly status: Record<string, PlanStepStatus>;
   readonly failedStep: string | null;
@@ -117,6 +127,13 @@ export interface JourneySubmit {
 export interface JourneySubmitOptions {
   /** Cleared once the whole plan succeeded. */
   draftKey?: string;
+  /** Runs before every send AND every automatic resend (EF-22): return a sentence to refuse —
+   *  YOUR page's own words for what changed („Diese Umfrage ist inzwischen geschlossen.“) —
+   *  nothing is sent, the text stays; null to go on. A read that FAILS in here must THROW (never
+   *  `catch { return '…' }`): a network error is the OFFLINE way like one in the plan — saved,
+   *  sent when back online. A refusal returned while the browser is offline counts as offline
+   *  too (EF-60): nothing was checked. Put fresh reads here, never before `run()` in the page. */
+  check?: (ctx: PlanContext) => Promise<string | null | undefined> | string | null | undefined;
   onSuccess?: (result: JourneyResult) => void;
 }
 
@@ -167,12 +184,72 @@ export function useJourneySubmit(
   const [error, setError] = useState<Error | null>(null);
   const [result, setResult] = useState<JourneyResult | null>(null);
   const [failedStep, setFailedStep] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [limitedUntil, setLimitedUntil] = useState<number | null>(null);
+  const limitedN = useRef(0);
   const [status, setStatus] = useState<Record<string, PlanStepStatus>>({});
 
   const planRef = useRef(plan);
   planRef.current = plan;
   const optionsRef = useRef(options);
   optionsRef.current = options;
+
+  // J-5 (04.11.2026): the steps that already succeeded live in the draft's
+  // side data, not only in memory — a reload after „Gast angelegt, Buchung
+  // fehlgeschlagen“ no longer creates the guest a second time. Cleared with
+  // the draft on success and on reset.
+  const SUBMIT_KEY = 'submit';
+  const persistDone = () => {
+    const dk = optionsRef.current.draftKey;
+    if (!dk) return;
+    const done = Object.keys(doneRef.current).length ? { done: doneRef.current, completed: [...completedRef.current] } : null;
+    writeJourneyExtra(dk, SUBMIT_KEY, done);
+  };
+  useEffect(() => {
+    const dk = optionsRef.current.draftKey;
+    if (!dk) return;
+    const saved = readJourneyExtra<{ done: Record<string, JourneyRecord>; completed: string[] }>(dk, SUBMIT_KEY);
+    if (!saved || !saved.done || typeof saved.done !== 'object') return;
+    doneRef.current = { ...saved.done };
+    completedRef.current = new Set(Array.isArray(saved.completed) ? saved.completed : Object.keys(saved.done));
+    setStatus(Object.fromEntries([...completedRef.current].map(k => [k, 'done' as PlanStepStatus])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount
+  }, []);
+
+  // K10a/P-14 (Abnahme 7): a page WITHOUT IntentWizardShell (a one-screen public
+  // form) kept no form values at all — the participant's text was gone after a
+  // reload although the page passed a draftKey. The plan's forms are kept here
+  // under the draft's side data unless a shell claims the key (it keeps them
+  // itself). Read per key before anything is saved; the restoring commit's save
+  // is skipped; cleared with the draft on success.
+  const FORMS_KEY = 'forms';
+  const formsRestoredFor = useRef<string | null>(null);
+  const formsJustRestored = useRef(false);
+  const dkNow = options.draftKey;
+  useEffect(() => {
+    if (!dkNow || formsRestoredFor.current === dkNow) return;
+    formsRestoredFor.current = dkNow;
+    if (journeyDraftClaimed(dkNow)) return;
+    const saved = readJourneyExtra<Record<string, FormValues>>(dkNow, FORMS_KEY);
+    if (!saved || typeof saved !== 'object') return;
+    for (const step of planRef.current) {
+      const vals = step.form ? saved[step.key] : undefined;
+      if (step.form && vals && typeof vals === 'object') { step.form.reset(vals); formsJustRestored.current = true; }
+    }
+  }, [dkNow]);
+  const formsSignature = JSON.stringify(plan.map(s => (s.form ? s.form.values : null)));
+  useEffect(() => {
+    if (!dkNow || formsRestoredFor.current !== dkNow || journeyDraftClaimed(dkNow) || result) return;
+    if (formsJustRestored.current) { formsJustRestored.current = false; return; }
+    const data: Record<string, FormValues> = {};
+    let any = false;
+    for (const step of planRef.current) {
+      if (!step.form) continue;
+      data[step.key] = step.form.values;
+      if (Object.values(step.form.values).some(v => !isEmptyValue(v))) any = true;
+    }
+    writeJourneyExtra(dkNow, FORMS_KEY, any ? data : null);
+  }, [dkNow, formsSignature, result]);
 
   const setStepStatus = (key: string, s: PlanStepStatus) =>
     setStatus(prev => (prev[key] === s ? prev : { ...prev, [key]: s }));
@@ -183,10 +260,24 @@ export function useJourneySubmit(
     busyRef.current = true;
     setSubmitting(true);
     setError(null);
+    setOffline(false);
+    setLimitedUntil(null);
     setFailedStep(null);
     const steps = planRef.current;
     const ctx: PlanContext = { port, done: doneRef.current };
     try {
+      const refusal = optionsRef.current.check ? await optionsRef.current.check(ctx) : null;
+      // EF-60: a check that answers while the browser is offline has verified nothing — a page
+      // that caught its failed read and returned its „changed meanwhile“ sentence would refuse
+      // for good: no „gesichert“, no resend, the submission lost (KB13). Offline is offline.
+      if (refusal && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new TypeError('Failed to fetch (offline during the check)');
+      }
+      if (refusal) {
+        const err = new Error(refusal);
+        err.name = 'JourneyRefused';
+        throw err;
+      }
       for (const step of steps) {
         if (completedRef.current.has(step.key)) continue;
         for (const need of step.needs ?? []) {
@@ -199,6 +290,7 @@ export function useJourneySubmit(
         if (record) doneRef.current[step.key] = record;
         completedRef.current.add(step.key);
         setStepStatus(step.key, 'done');
+        persistDone();
       }
       const primaryStep = steps.find(s => s.primary) ?? steps.find(s => doneRef.current[s.key]);
       // A journey that only UPDATES (return a tool, check a guest out) yields no
@@ -208,12 +300,28 @@ export function useJourneySubmit(
       const primary = (primaryStep ? doneRef.current[primaryStep.key] : undefined) ?? { id: '', fields: {}, createdAt: null };
       const out: JourneyResult = { primary, entity: primaryStep?.entity, records: { ...doneRef.current }, created: primaryStep ? stepVerb(primaryStep) === 'create' : true, summary: rowsRef.current };
       if (optionsRef.current.draftKey) clearJourneyDraft(optionsRef.current.draftKey);
+      limitedN.current = 0;
       setResult(out);
       optionsRef.current.onSuccess?.(out);
       return out;
     } catch (e) {
-      const err = e instanceof Error ? e : new Error(String(e));
-      const failing = steps.find(s => !completedRef.current.has(s.key));
+      const failingStep = steps.find(s => !completedRef.current.has(s.key));
+      const err = readable(e instanceof Error ? e : new Error(String(e)), failingStep?.entity);
+      // no network: the browser says so, or fetch rejected without an answer — raw (TypeError) or
+      // wrapped by the public client (SubmitFailedError „Failed to fetch“, EF-22); a refusal is no outage
+      setOffline(err.name !== 'JourneyRefused' && ((typeof navigator !== 'undefined' && navigator.onLine === false)
+        || /failed to fetch|networkerror|network error|load failed/i.test(err.message)));
+      // EF-42: a 429 is a queue, not a failure — keep the input, send again after Retry-After
+      // (else 5, 10, 20, 40 s; a success or reset forgets the count)
+      if (err.name === 'RateLimitedError') {
+        const after = (err as { retryAfterMs?: number | null }).retryAfterMs ?? 0;
+        const wait = Math.max(after, [5000, 10_000, 20_000, 40_000][Math.min(limitedN.current, 3)]);
+        limitedN.current += 1;
+        setLimitedUntil(Date.now() + Math.min(wait, 60_000));
+      } else {
+        limitedN.current = 0;
+      }
+      const failing = failingStep;
       if (failing) setStepStatus(failing.key, 'failed');
       setFailedStep(failing?.key ?? null);
       setError(err);
@@ -224,6 +332,21 @@ export function useJourneySubmit(
     }
   }, [port, result]);
 
+  // P-14: offline at submit → send again by itself when the browser is back online
+  useEffect(() => {
+    if (!offline) return;
+    const back = () => { void run(); };
+    window.addEventListener('online', back);
+    return () => window.removeEventListener('online', back);
+  }, [offline, run]);
+
+  // EF-42: rate-limited at submit → send again by itself when the wait is over
+  useEffect(() => {
+    if (limitedUntil === null) return;
+    const t = window.setTimeout(() => { void run(); }, Math.max(0, limitedUntil - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [limitedUntil, run]);
+
   const remember = useCallback((rows: SummaryItem[]) => {
     rowsRef.current = rows;
   }, []);
@@ -232,12 +355,19 @@ export function useJourneySubmit(
     rowsRef.current = [];
     doneRef.current = {};
     completedRef.current = new Set();
+    if (optionsRef.current.draftKey) {
+      writeJourneyExtra(optionsRef.current.draftKey, SUBMIT_KEY, null);
+      writeJourneyExtra(optionsRef.current.draftKey, FORMS_KEY, null);
+    }
     busyRef.current = false;
     setSubmitting(false);
     setError(null);
     setResult(null);
     setFailedStep(null);
     setStatus({});
+    setOffline(false);
+    setLimitedUntil(null);
+    limitedN.current = 0;
   }, []);
 
   return {
@@ -248,10 +378,29 @@ export function useJourneySubmit(
     submitting,
     done: result !== null,
     error,
+    offline,
+    limited: limitedUntil !== null,
+    limitedUntil,
     result,
     status,
     failedStep,
     doneCount: completedRef.current.size,
     plan,
   };
+}
+
+/** The platform's refusal of a field („field validation failed“, live 03.12.2026) as a sentence a
+ *  visitor reads: which field is missing or not allowed, by its label. The raw text stays as `detail`. */
+function readable(err: Error, entity: EntityKey | string | undefined): Error {
+  if (err.name !== 'FieldValidationError') return err;
+  const f = err as Error & { missingFields?: string[]; unallowedFields?: string[]; detail?: string };
+  const names = (keys: string[] = []) => keys.map(k => `„${entity ? labelOf(entity as EntityKey, k) : k}“`).join(', ');
+  const parts = [
+    ...(f.missingFields?.length ? [tx('Es fehlt noch: {fields}.').replace('{fields}', names(f.missingFields))] : []),
+    ...(f.unallowedFields?.length ? [tx('Diese Angabe nimmt die Seite nicht an: {fields}.').replace('{fields}', names(f.unallowedFields))] : []),
+  ];
+  const out = new Error(parts.length ? parts.join(' ') : tx('Eine Angabe passt nicht. Bitte prüfe deine Eingaben.'));
+  out.name = 'FieldValidationError';
+  Object.assign(out, { missingFields: f.missingFields, unallowedFields: f.unallowedFields, detail: f.detail ?? err.message });
+  return out;
 }

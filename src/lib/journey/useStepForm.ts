@@ -25,7 +25,7 @@ import { t, tp } from '@/i18n';
 import { rangeIsFree } from '@/components/blocks/AvailabilityRangePicker';
 import { formatFieldValue, formatRange, type RangeUnit } from './format';
 import { isUploadValue } from './upload';
-import { FIELD_RULES, isEmptyValue, labelOf, optionsOf, type EntityKey, type FieldRule, type RecordFieldKey } from './rules';
+import { FIELD_RULES, isEmptyValue, isUnfilled, labelOf, optionsOf, type EntityKey, type FieldRule, type RecordFieldKey } from './rules';
 import { requiredMessage } from './messages';
 import { occupancyRuleOf } from './occupancy';
 import { isHiddenByPolicy, policyRequired } from './policy';
@@ -40,6 +40,29 @@ export type FormValues = Record<string, unknown>;
 let activeWizardStep: number | undefined;
 export function setActiveWizardStep(step: number | undefined): void {
   activeWizardStep = step;
+  // mirrored for lib/sentry's `journey_step` tag — no import in either direction
+  if (typeof window !== 'undefined') (window as unknown as { __klarJourneyStep?: number }).__klarJourneyStep = step;
+}
+
+// A flow opened for ONE record (`?record=<id>`, the dashboard's card button) has
+// nothing to ask on the steps that pick it — the flow hook asks the shell to start
+// right after them, without the start screen (Bau 10: „Zusammenführen“ opened the
+// intro and step 1 although the interaction was in the link). One pending request,
+// taken by the first shell that listens.
+let pendingStepRequest: number | undefined;
+const stepRequestListeners = new Set<(step: number) => void>();
+export function requestWizardStep(step: number): void {
+  if (stepRequestListeners.size === 0) { pendingStepRequest = step; return; }
+  for (const l of stepRequestListeners) l(step);
+}
+export function onWizardStepRequest(listener: (step: number) => void): () => void {
+  if (pendingStepRequest !== undefined) {
+    const step = pendingStepRequest;
+    pendingStepRequest = undefined;
+    listener(step);
+  }
+  stepRequestListeners.add(listener);
+  return () => { stepRequestListeners.delete(listener); };
 }
 
 export interface SummaryItem {
@@ -79,8 +102,11 @@ export interface StepFormOptions {
   required?: Record<string, boolean>;
   /** What to say when a required field is empty, per field — when THIS flow
    *  knows more than the entity („Bitte den Einsatzleiter auswählen.").
-   *  Default: the entity's sentence from messages.ts. */
-  messages?: Record<string, string>;
+   *  Default: the entity's sentence from messages.ts. An object overrides per
+   *  error kind: `required`, `format` (e-mail, phone, URL, number), `length`
+   *  (maxLength), `option` (a value outside the lookup) — P-10: every message
+   *  is an instruction („Bitte … eingeben.“), and a page may say it better. */
+  messages?: Record<string, string | FieldMessages>;
   initial?: FormValues;
   /** Prefix for element ids (default: the entity key). */
   id?: string;
@@ -95,6 +121,8 @@ export interface StepFormOptions {
 
 export interface RangeOptions {
   blocked?: Array<{ start: string; end?: string | null }>;
+  /** full but choosable periods (a waiting list takes them) — drawn marked, never a validation error */
+  full?: Array<{ start: string; end?: string | null }>;
   minNights?: number;
   /** How the pair counts in messages and the summary: 'nights' (a stay),
    *  'days' (a course, a loan, a period) or 'none'. Default: 'nights' when the
@@ -111,6 +139,44 @@ export interface FileProps {
   name: string;
   value: string | null;
   onChange: (value: string | null) => void;
+  required: boolean;
+  invalid: boolean;
+  describedBy?: string;
+}
+
+/** Binding for a geo field — spread onto <GeoField>: a point with its name, or null. */
+export interface GeoProps {
+  id: string;
+  name: string;
+  value: { lat: number; long: number; info: string } | null;
+  onChange: (value: { lat: number; long: number; info: string } | null) => void;
+  required: boolean;
+  invalid: boolean;
+  describedBy?: string;
+}
+
+/** Binding for a control the page draws ITSELF (a map with a pin, a timeline, a
+ *  seat plan) — `const place = form.input<Point>('standort', { start: mapCentre })`.
+ *
+ *  The control gets its data ready and reports ONE value back; the form saves it.
+ *  `value` is what the person chose (null until then). `start` is where the
+ *  control opens — a map's centre, today on a timeline: it is handed straight
+ *  back and NEVER stored, so a place nobody tapped is never saved (live: a flow
+ *  wrote the map's starting point into every record). Call `choose` only from
+ *  the person's own action (a tap, a drag end, a button) — never from an effect. */
+export interface InputProps<V = unknown> {
+  id: string;
+  name: string;
+  /** What the person chose; null while nothing is chosen. */
+  value: V | null;
+  /** Where the control opens. Never stored, never sent. */
+  start: V | undefined;
+  /** True once the person chose a value. */
+  chosen: boolean;
+  /** The person's choice. `label` is what the review shows for it. */
+  choose(value: V, label?: string): void;
+  /** Take the choice back — a required field holds the step again. */
+  clear(): void;
   required: boolean;
   invalid: boolean;
   describedBy?: string;
@@ -154,6 +220,14 @@ export interface ChoiceProps {
   'aria-describedby'?: string;
 }
 
+/** Per-kind messages of one field (`messages` option). */
+export interface FieldMessages {
+  required?: string;
+  format?: string;
+  length?: string;
+  option?: string;
+}
+
 export interface CheckboxProps {
   id: string;
   checked: boolean;
@@ -180,7 +254,10 @@ export interface RangeProps {
   value: { from: string | null; to: string | null };
   onChange: (range: { from: string | null; to: string | null }) => void;
   blocked: Array<{ start: string; end?: string | null }>;
+  full?: Array<{ start: string; end?: string | null }>;
   minNights: number;
+  /** the pair's id (the start field's): an error of either end links here */
+  id: string;
 }
 
 /** `set`'s arguments by field: an applookup field takes the record's display
@@ -203,8 +280,19 @@ export interface StepForm<E extends EntityKey = EntityKey> {
   readonly labels: Record<string, string>;
   get(key: string): unknown;
   set<K extends string>(key: K, ...rest: SetArgs<E, K>): void;
+  /** A STARTING value the page derives (a compiled text, a default from a pick):
+   *  written only while the field is empty or still holds the last prefill — never
+   *  over what the person typed or a restored draft (J-11, Abnahme 6: a reload kept
+   *  the draft, then the page's effect wrote the compiled text over it). Use this,
+   *  not set(), for any value an effect computes. */
+  prefill(key: string, value: unknown): void;
   /** Teach the form a record's display name (for summaries of multi-record fields). */
   remember(recordId: string, label: string): void;
+  /** The label a <Field label="…"> gave the control — the review and the
+   *  missing list read it back (J-6: the review said „Fragestellung“ where the
+   *  step said „Deine Frage“). */
+  title(key: string, text: string): void;
+  titleOf(key: string): string;
   reset(values?: FormValues, labels?: Record<string, string>): void;
   field(key: string): FieldProps;
   number(key: string): FieldProps;
@@ -214,6 +302,10 @@ export interface StepForm<E extends EntityKey = EntityKey> {
   record(key: string): RecordProps;
   /** Binding for a file field (`<FileField {...form.file('beleg')} />`); the chosen file travels in the create as a data URL. */
   file(key: string): FileProps;
+  /** Binding for a geo field (`<GeoField {...form.geo('standort')} />`): the device's position or a found address, always with its `info`. */
+  geo(key: string): GeoProps;
+  /** Binding for a control the page draws itself — see InputProps. `start` is never stored. */
+  input<V = unknown>(key: string, opts?: { start?: V }): InputProps<V>;
   /** Binding for a multipleapplookup: the value is a `string[]` of record ids,
    *  required means "at least one". `labelOf` (the pick's `useRecordSearch`)
    *  teaches the form the display names the summary shows. */
@@ -343,7 +435,28 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
   const occupancyResource = occupancyRuleOf(entity)?.resource;
 
   const [values, setValues] = useState<FormValues>(() => ({ ...(options.initial ?? {}) }));
+  // EF-38 (Doodle Kontrollbau 3): a plan memoised once held the form object of an EARLIER render;
+  // its payload() read the empty names of that render and the POST lacked them (400 missing_fields).
+  // payload() reads the latest values, whichever render's object is asked.
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  // the CURRENT field list too: a plan memoised over an earlier render's form must send the fields asked
+  // now (gap b: „Firma“ shown after „Gewerbe“ was chosen went missing from the send — the EF-38 class)
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
+  // Every change goes through `commit`: the ref is current in the SAME tick, before React
+  // re-rendered. A click that follows a change at once (a date picked, then „Hinzufügen“), or
+  // a handler kept from an earlier render, validates and reads what is in the fields NOW —
+  // not the values of the render it was made in (EF-58: the first „Hinzufügen“ did nothing).
+  const commit = (fn: (prev: FormValues) => FormValues) => {
+    const next = fn(valuesRef.current);
+    valuesRef.current = next;
+    setValues(next);
+  };
   const [labels, setLabels] = useState<Record<string, string>>({});
+  // the labels the page's <Field> blocks gave the controls (a ref: a child's
+  // effect registers them, nothing has to re-render for a later review)
+  const titlesRef = useRef<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [attempted, setAttempted] = useState<Record<string, boolean>>({});
   // Ranges register themselves on each render (idempotent) so validation and
@@ -365,11 +478,15 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
   const messageFor = useCallback(
     (key: string, vals: FormValues): string | undefined => {
       const rule = rules[key];
-      const label = labelOf(entity, key);
+      const label = titleOf(key);
       const v = vals[key];
       const asTo = rangeEndingAt(key);
-      if (isEmptyValue(v)) {
-        const missing = () => messagesOverride[key] ?? requiredMessage(entity, key);
+      const say = (kind: keyof FieldMessages): string | undefined => {
+        const m = messagesOverride[key];
+        return typeof m === 'string' ? (kind === 'required' ? m : undefined) : m?.[kind];
+      };
+      if (isUnfilled(entity, key, v)) {
+        const missing = () => say('required') ?? requiredMessage(entity, key);
         if (isRequired(key)) return missing();
         // A stay with an arrival but no departure is incomplete even when the
         // platform marks neither field required.
@@ -378,26 +495,26 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
       }
       switch (rule?.kind) {
         case 'email':
-          if (!EMAIL_RE.test(String(v).trim())) return t('v_email', { label });
+          if (!EMAIL_RE.test(String(v).trim())) return say('format') ?? t('v_email', { label });
           break;
         case 'tel':
-          if (!TEL_RE.test(String(v).trim())) return t('v_tel', { label });
+          if (!TEL_RE.test(String(v).trim())) return say('format') ?? t('v_tel', { label });
           break;
         case 'url':
-          if (!isUrl(String(v).trim())) return t('v_url', { label });
+          if (!isUrl(String(v).trim())) return say('format') ?? t('v_url', { label });
           break;
         case 'number': {
           const n = typeof v === 'number' ? v : Number(String(v).trim().replace(',', '.'));
-          if (!Number.isFinite(n)) return t('v_number', { label });
+          if (!Number.isFinite(n)) return say('format') ?? t('v_number', { label });
           break;
         }
         case 'text':
         case 'textarea':
-          if (rule.maxLength && String(v).length > rule.maxLength) return t('v_maxlength', { label, max: rule.maxLength });
+          if (rule.maxLength && String(v).length > rule.maxLength) return say('length') ?? t('v_maxlength', { label, max: rule.maxLength });
           break;
         case 'lookup': {
           const k = typeof v === 'object' && v !== null && 'key' in v ? (v as { key: string }).key : String(v);
-          if (rule.options && rule.options.length && !rule.options.includes(k)) return t('v_option', { label });
+          if (rule.options && rule.options.length && !rule.options.includes(k)) return say('option') ?? t('v_option', { label });
           break;
         }
         default:
@@ -424,7 +541,7 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
   );
 
   const set = useCallback((key: string, value: unknown, label?: string) => {
-    setValues(prev => (prev[key] === value ? prev : { ...prev, [key]: value }));
+    commit(prev => (prev[key] === value ? prev : { ...prev, [key]: value }));
     if (activeWizardStep !== undefined && learnedSteps.current[key] === undefined) learnedSteps.current[key] = activeWizardStep;
     if (label !== undefined) {
       setLabels(prev => {
@@ -438,6 +555,19 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
     }
   }, []);
 
+  const lastPrefill = useRef<Record<string, unknown>>({});
+  const prefill = useCallback((key: string, value: unknown) => {
+    commit(prev => {
+      const now = prev[key];
+      const ours = key in lastPrefill.current && JSON.stringify(now) === JSON.stringify(lastPrefill.current[key]);
+      if (!isEmptyValue(now) && !ours) return prev;          // typed or restored — the person's
+      lastPrefill.current[key] = value;
+      return now === value ? prev : { ...prev, [key]: value };
+    });
+  }, []);
+
+  const title = useCallback((key: string, text: string) => { titlesRef.current[key] = text; }, []);
+  const titleOf = useCallback((key: string) => titlesRef.current[key] ?? labelOf(entity, key), [entity]);
   const remember = useCallback((recordId: string, label: string) => {
     setLabels(prev => (prev[recordId] === label ? prev : { ...prev, [recordId]: label }));
   }, []);
@@ -468,6 +598,41 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
       name: key,
       value: typeof raw === 'string' && raw ? raw : null,
       onChange: next => { set(key, next ?? null); touch(key); },
+      required: isRequired(key),
+      invalid: Boolean(err),
+      describedBy: err ? errorId(key) : undefined,
+    };
+  };
+
+  const geo = (key: string): GeoProps => {
+    const raw = values[key] as { lat?: unknown; long?: unknown; info?: unknown } | null | undefined;
+    const err = visibleError(key);
+    const point = raw && typeof raw === 'object' && typeof raw.lat === 'number' && typeof raw.long === 'number'
+      ? { lat: raw.lat, long: raw.long, info: typeof raw.info === 'string' ? raw.info : '' }
+      : null;
+    return {
+      id: fieldId(key),
+      name: key,
+      value: point,
+      onChange: next => { set(key, next ?? null); touch(key); },
+      required: isRequired(key),
+      invalid: Boolean(err),
+      describedBy: err ? errorId(key) : undefined,
+    };
+  };
+
+  const input = <V,>(key: string, opts?: { start?: V }): InputProps<V> => {
+    const raw = values[key];
+    const err = visibleError(key);
+    const filled = !isUnfilled(entity, key, raw);
+    return {
+      id: fieldId(key),
+      name: key,
+      value: filled ? (raw as V) : null,
+      start: opts?.start,
+      chosen: filled,
+      choose: (next, label) => { set(key, next, label); touch(key); },
+      clear: () => { set(key, null); touch(key); },
       required: isRequired(key),
       invalid: Boolean(err),
       describedBy: err ? errorId(key) : undefined,
@@ -582,12 +747,14 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
         to: to === undefined || to === null || to === '' ? null : String(to),
       },
       onChange: next => {
-        setValues(prev => ({ ...prev, [fromKey]: next.from, [toKey]: next.to }));
+        commit(prev => ({ ...prev, [fromKey]: next.from, [toKey]: next.to }));
         touch(fromKey);
         if (next.to) touch(toKey);
       },
       blocked: opts.blocked ?? [],
+      ...(opts.full && opts.full.length ? { full: opts.full } : {}),
       minNights: opts.minNights ?? 1,
+      id: fieldId(fromKey),
     };
   };
 
@@ -595,9 +762,10 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
     .filter(k => attempted[k])
     .map(k => ({ key: k, message: messageFor(k, values) }))
     .filter((e): e is { key: string; message: string } => Boolean(e.message))
-    .map(e => ({ key: e.key, label: labelOf(entity, e.key), message: e.message, fieldId: fieldId(e.key) }));
+    // a range's end has no input of its own: its error links to the picker (the start's id)
+    .map(e => ({ key: e.key, label: labelOf(entity, e.key), message: e.message, fieldId: fieldId(rangeEndingAt(e.key)?.from ?? e.key) }));
 
-  const missing = keys.filter(k => bound(k) && isRequired(k) && isEmptyValue(values[k])).map(k => labelOf(entity, k));
+  const missing = keys.filter(k => bound(k) && isRequired(k) && isUnfilled(entity, k, values[k])).map(k => titleOf(k));
 
   const validate = (which?: string[]): boolean => {
     const target = which ?? keys.filter(bound);
@@ -606,15 +774,16 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
       for (const k of target) next[k] = true;
       return next;
     });
-    const firstBad = target.find(k => messageFor(k, values));
+    const firstBad = target.find(k => messageFor(k, valuesRef.current));
     if (firstBad) {
-      focusById(fieldId(firstBad));
+      focusById(fieldId(rangeEndingAt(firstBad)?.from ?? firstBad));
       return false;
     }
     return true;
   };
 
   const summary = (): SummaryItem[] => {
+    const values = valuesRef.current;
     const items: SummaryItem[] = [];
     const rangeByFrom = new Map<string, { from: string; to: string }>();
     const consumed = new Set<string>();
@@ -647,7 +816,7 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
       items.push({
         key,
         keys: [key],
-        label: labelOf(entity, key),
+        label: titleOf(key),
         value: formatFieldValue(entity, key, values[key], labels),
         step: stepFor(key),
         fieldId: fieldId(key),
@@ -657,8 +826,9 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
   };
 
   const payload = (): FormValues => {
+    const values = valuesRef.current;
     const out: FormValues = {};
-    for (const key of keys) {
+    for (const key of keysRef.current) {
       // a file is not writable as a value — but a file the person CHOSE here
       // travels as a data URL and the platform stores it (lib/journey/upload)
       if (rules[key] && !rules[key].writable && !(rules[key].kind === 'file' && isUploadValue(values[key]))) continue;
@@ -669,7 +839,8 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
   };
 
   const reset = (next?: FormValues, nextLabels?: Record<string, string>) => {
-    setValues({ ...(next ?? options.initial ?? {}) });
+    commit(() => ({ ...(next ?? options.initial ?? {}) }));
+    lastPrefill.current = {};                               // a restored draft is the person's
     setLabels({ ...(nextLabels ?? {}) });
     setTouched({});
     setAttempted({});
@@ -685,10 +856,15 @@ export function useStepForm<E extends EntityKey>(entity: E, options: StepFormOpt
     labels,
     get: key => values[key],
     set: set as unknown as StepForm<E>['set'],
+    prefill,
     remember,
+    title,
+    titleOf,
     reset,
     field,
     file,
+    geo,
+    input,
     number,
     date,
     choice,

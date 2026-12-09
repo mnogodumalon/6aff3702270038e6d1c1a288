@@ -29,15 +29,51 @@ declare namespace React {
         'show-dashboard'?: string;
       }>;
       'la-dashboard-link-widget': LaWidgetProps<{ 'app-id'?: string }>;
-      /** Sidebar list of the app group's public pages — the platform's own
-       *  widget (UL4 sidebar): reads /objects/<group>/public-pages.json, one
-       *  row per published page, then 'Seiten verwalten'. */
+      /** LEGACY platform sidebar widgets (UL4 sidebar). The Workbench rows
+       *  below replaced them in Layout (PLAN C1, O8); the typings stay so an
+       *  agent page that still renders one keeps compiling. */
       'la-public-pages-widget': LaWidgetProps<{ 'group-id'?: string; 'app-id'?: string }>;
-      /** Sidebar list of the app group's actions (actions-agent): run, code,
-       *  description per row, 'Alle Aktionen' last. */
       'la-actions-widget': LaWidgetProps<{ 'group-id'?: string; 'app-id'?: string; 'max-items'?: string }>;
-      /** Files produced by actions; hides itself while there are none. */
       'la-action-files-widget': LaWidgetProps<{ 'group-id'?: string; 'app-id'?: string; 'max-items'?: string }>;
+      // ---- Workbench (PLAN §3, C1–C3, C9) -------------------------------
+      /** ReWe page widgets: frame the section, mount the Klar elements as
+       *  light-DOM children and stamp `appgroup-id` on them. */
+      'la-tools-page-widget': LaWidgetProps<{
+        'appgroup-id'?: string;
+        'app-id'?: string;
+        /** Tool identifier: detail mode (`#/werkzeuge/:appId/:identifier`). */
+        identifier?: string;
+        /** `laeufe` | `automatisierung` | `code`; unknown values are ignored. */
+        tab?: string;
+      }>;
+      'la-files-page-widget': LaWidgetProps<{ 'appgroup-id'?: string; 'app-id'?: string; 'file-id'?: string }>;
+      'la-public-pages-page-widget': LaWidgetProps<{ 'appgroup-id'?: string; 'app-id'?: string }>;
+      /** ReWe dock column (364 px): closed until an element sends `dock:open`,
+       *  its ✕ sends `dock:close`. */
+      'la-dock': LaWidgetProps<{ open?: boolean; label?: string; layout?: 'fill' | 'scroll' }>;
+      /** Klar elements (embeds in index.html: /actions-agent/embed/embed.js,
+       *  /claude/embed/embed.js). Contract: `appgroup-id` in, `hidden` when
+       *  there is nothing to show; nav rows render the host's `active`. */
+      'la-klar-files-nav': LaWidgetProps<{ 'appgroup-id'?: string; active?: boolean }>;
+      'la-klar-tools-nav': LaWidgetProps<{ 'appgroup-id'?: string; active?: boolean }>;
+      'la-klar-flows-nav': LaWidgetProps<{ 'appgroup-id'?: string; active?: boolean }>;
+      'la-klar-public-pages-nav': LaWidgetProps<{ 'appgroup-id'?: string; active?: boolean }>;
+      /** Header switch „Assistent“ (slot `actions` of la-header-bar-widget). */
+      'la-klar-assistant-toggle': LaWidgetProps<{ 'appgroup-id'?: string }>;
+      'la-klar-assistant-panel': LaWidgetProps<{ 'appgroup-id'?: string; context?: string }>;
+      'la-klar-favorites-list': LaWidgetProps<{ 'appgroup-id'?: string }>;
+      'la-klar-flow-favorites': LaWidgetProps<{ 'appgroup-id'?: string }>;
+      'la-klar-files-list': LaWidgetProps<{ 'appgroup-id'?: string }>;
+      'la-klar-files-browser': LaWidgetProps<{ 'appgroup-id'?: string; 'file-id'?: string }>;
+      'la-klar-file-detail': LaWidgetProps<{ 'appgroup-id'?: string; 'file-id'?: string }>;
+      'la-klar-tools-table': LaWidgetProps<{ 'appgroup-id'?: string }>;
+      'la-klar-tool-detail': LaWidgetProps<{
+        'appgroup-id'?: string;
+        'app-id'?: string;
+        identifier?: string;
+        tab?: string;
+      }>;
+      'la-klar-public-pages-list': LaWidgetProps<{ 'appgroup-id'?: string }>;
       'la-app-group-copy-widget': LaWidgetProps<{
         open?: boolean;
         'data-grp-id'?: string;

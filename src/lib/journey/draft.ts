@@ -23,6 +23,26 @@ export function draftStorageKey(draftKey: string): string {
   return `${window.location.pathname}#${draftKey}`;
 }
 
+/**
+ * The key of what this device SENT on a public page (`kind` entry | vote | page), per dashboard like a draft.
+ * Before 0.0.645 it was `klar:<kind>:<slug>:<id>` without the dashboard — a vote on one dashboard's
+ * „repertoire-abstimmung“ read „Du hast schon abgestimmt“ on every other dashboard with that slug (fleet
+ * 0.0.643, live). An old key that names a record is still this page's (a record id is unique across
+ * dashboards) and is taken over once; an old key without one may be another dashboard's and is left alone.
+ */
+export function sentStorageKey(kind: 'entry' | 'vote' | 'page', draftKey: string, id: string | null | undefined): string {
+  const key = `klar:${kind}:${draftStorageKey(draftKey)}:${id ?? ''}`;
+  if (!id) return key;
+  try {
+    const legacy = `klar:${kind}:${draftKey}:${id}`;
+    const old = window.localStorage.getItem(legacy);
+    if (old !== null && window.localStorage.getItem(key) === null) window.localStorage.setItem(key, old);
+  } catch {
+    /* storage unavailable */
+  }
+  return key;
+}
+
 function filled(v: unknown): boolean {
   if (v === undefined || v === null || v === '') return false;
   if (Array.isArray(v)) return v.length > 0;
@@ -36,6 +56,46 @@ export function draftHasValues(draft: Pick<JourneyDraft, 'data'>): boolean {
   return draft.data.some(d => Object.values(d ?? {}).some(filled));
 }
 
+const EXTRA_SEP = ':';
+const noFiles = (_k: string, v: unknown) => (typeof v === 'string' && v.startsWith('data:') ? undefined : v);
+
+/** Side data of a draft that is not a form value — the record an update flow
+ *  picked, the entries of a list — kept under the draft's key and cleared with
+ *  it (J-8, 03.11.2026: a reload mid-update lost the target, the review showed
+ *  no record). `null` removes the entry. */
+export function writeJourneyExtra(draftKey: string, name: string, value: unknown): void {
+  try {
+    const key = `${draftStorageKey(draftKey)}${EXTRA_SEP}${name}`;
+    if (value === null || value === undefined) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(value, noFiles));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function readJourneyExtra<T>(draftKey: string, name: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(`${draftStorageKey(draftKey)}${EXTRA_SEP}${name}`);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function removeExtras(draftKey: string): void {
+  try {
+    const prefix = `${draftStorageKey(draftKey)}${EXTRA_SEP}`;
+    const gone: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) gone.push(k);
+    }
+    gone.forEach(k => window.localStorage.removeItem(k));
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Removes the draft WITHOUT signalling completion (the shell keeps saving). */
 export function removeJourneyDraft(draftKey: string): void {
   try {
@@ -43,6 +103,7 @@ export function removeJourneyDraft(draftKey: string): void {
   } catch {
     /* ignore */
   }
+  removeExtras(draftKey);
 }
 
 export function readJourneyDraft(draftKey: string): JourneyDraft | null {
@@ -67,8 +128,7 @@ export function writeJourneyDraft(draftKey: string, draft: JourneyDraft): void {
   try {
     // a chosen file (data URL, up to ~13 MB) never goes into the draft — it
     // would fill the storage and lose the whole draft; the person picks it again
-    window.localStorage.setItem(draftStorageKey(draftKey), JSON.stringify(draft, (_k, v) =>
-      (typeof v === 'string' && v.startsWith('data:') ? undefined : v)));
+    window.localStorage.setItem(draftStorageKey(draftKey), JSON.stringify(draft, noFiles));
   } catch {
     /* storage unavailable — the wizard still works, just without a draft */
   }
@@ -82,9 +142,30 @@ export function clearJourneyDraft(draftKey: string): void {
   } catch {
     /* ignore */
   }
+  removeExtras(draftKey);
   try {
     window.dispatchEvent(new CustomEvent(DRAFT_CLEARED_EVENT, { detail: draftKey }));
   } catch {
     /* ignore */
   }
+}
+
+
+// Who keeps a draft's FORM values: IntentWizardShell when it is mounted with
+// the key, else useJourneySubmit itself (a one-screen public form has no shell —
+// K10a/P-14, Abnahme 7: the participant's text was lost on every reload). A
+// counted claim, so two mounts of the same key cannot release each other.
+const CLAIMS = new Map<string, number>();
+
+/** The shell's claim on a draft key; call the returned function to release it. */
+export function claimJourneyDraft(draftKey: string): () => void {
+  CLAIMS.set(draftKey, (CLAIMS.get(draftKey) ?? 0) + 1);
+  return () => {
+    const n = (CLAIMS.get(draftKey) ?? 1) - 1;
+    if (n <= 0) CLAIMS.delete(draftKey); else CLAIMS.set(draftKey, n);
+  };
+}
+
+export function journeyDraftClaimed(draftKey: string): boolean {
+  return (CLAIMS.get(draftKey) ?? 0) > 0;
 }

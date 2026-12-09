@@ -1,5 +1,9 @@
 <!doctype html>
-<html lang="en">
+<!-- lang = the BUILD language (the sandbox fills it; screen readers need a
+     lang from the first byte). data-lang-source="build" tells i18n that this
+     is NOT the platform header's choice (S-14, acceptance 4: a static "en"
+     made every visitor without a login read „You are not logged in“). -->
+<html lang="de" data-lang-source="build">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
@@ -32,10 +36,83 @@
         } catch (e) { /* private mode */ }
       })();
     </script>
+    <!-- Colour scheme = the PLATFORM's choice, never our own: the header's
+         profile menu writes the cookie `la-color-scheme` (auto|light|dark,
+         path=/) and sets `klar-<v>` / `la-color-scheme-<v>` + colorScheme on
+         <html>. This script does the same before the first paint (the
+         platform's own pages do it inline too), resolves it to ONE class
+         `dark` that index.css and Tailwind's `dark:` variant read, and follows
+         every later change: the menu (class mutation), the OS in `auto`
+         (media query), another tab (cookie re-read on focus) and the route.
+         A public page (#/public) is always light. Nothing is stored here.
+         data-scheme="light" on <html> PINS the whole page to light, header and
+         drawer included: an update writes it when its colour check found
+         colours of the agent-written pages without a dark value and the repair
+         did not clear them (scheme_pass.py) — never half dark. The class
+         `la-color-scheme-light` set before the loader keeps the widget library
+         from applying the cookie; the next update looks again. -->
+    <script>
+      (function () {
+        var d = document.documentElement;
+        var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+        var VALUES = ['auto', 'light', 'dark'];
+        var SCHEME = { auto: 'light dark', light: 'light', dark: 'dark' };
+        function cookie() {
+          var m = /(?:^|; )la-color-scheme=(auto|light|dark)(?:;|$)/.exec(document.cookie);
+          return m ? m[1] : null;
+        }
+        function chosen() {
+          for (var i = 0; i < VALUES.length; i++) if (d.classList.contains('klar-' + VALUES[i])) return VALUES[i];
+          return null;
+        }
+        function only(v) {
+          for (var i = 0; i < VALUES.length; i++) {
+            if (d.classList.contains('klar-' + VALUES[i]) !== (VALUES[i] === v)) return false;
+          }
+          return true;
+        }
+        function adopt(v) {
+          if (!v || only(v)) return;
+          for (var i = 0; i < VALUES.length; i++) {
+            d.classList.remove('klar-' + VALUES[i]);
+            d.classList.remove('la-color-scheme-' + VALUES[i]);
+          }
+          d.classList.add('klar-' + v);
+          d.classList.add('la-color-scheme-' + v);
+          d.style.colorScheme = SCHEME[v];
+        }
+        // The version decides whether dark mode is released (app/core/features.py, written in by
+        // the backend): while it is 'off' — or the placeholder was never replaced — the class
+        // `dark` is never set, whatever the cookie and the OS say.
+        var DARK_AVAILABLE = 'off' === 'on';
+        var pinned = d.getAttribute('data-scheme') === 'light';
+        function resolve() {
+          if (pinned) { adopt('light'); if (d.classList.contains('dark')) d.classList.remove('dark'); return; }
+          var v = chosen();
+          var dark = DARK_AVAILABLE && !/^#\/public(\/|$)/.test(location.hash)
+            && (v === 'dark' || (v === 'auto' && !!mq && mq.matches));
+          if (d.classList.contains('dark') !== dark) d.classList.toggle('dark', dark);
+        }
+        function reread() { adopt(pinned ? 'light' : cookie()); resolve(); }
+        reread();
+        try {
+          new MutationObserver(resolve).observe(d, { attributes: true, attributeFilter: ['class'] });
+          if (mq) (mq.addEventListener ? mq.addEventListener('change', resolve) : mq.addListener(resolve));
+          window.addEventListener('hashchange', resolve);
+          window.addEventListener('focus', reread);
+          document.addEventListener('visibilitychange', function () { if (!document.hidden) reread(); });
+        } catch (e) { /* the first paint is right; live changes need a reload */ }
+      })();
+    </script>
     <link rel="stylesheet" href="/react-webcomponents/current/header-bar-widget.placeholder.css">
     <script src="/react-webcomponents/current/drawer.placeholder.js"></script>
     <link rel="stylesheet" href="/react-webcomponents/current/drawer.placeholder.css">
     <script>
+      // A public page (#/public/<slug>) renders no header, drawer or assistant:
+      // the web-components loader and the Klar embed stay out of a visitor's
+      // load (P-2, 03.11.2026 — 3,8 s → 1,5 s on a slow phone). The dashboard
+      // routes load them as before.
+      if (!/^#\/public(\/|$)/.test(location.hash)) {
       var laLoader = document.createElement('script');
       laLoader.type = 'module';
       laLoader.src = '/react-webcomponents/current/loader.js';
@@ -48,6 +125,19 @@
       klarEmbed.type = 'module';
       klarEmbed.src = '/actions-agent/embed/embed.js';
       document.head.appendChild(klarEmbed);
+      // Workbench (PLAN C6): claude-service's embed (flows, public pages:
+      // la-klar-public-pages-nav, la-klar-public-pages-list, …) and the Klar
+      // design tokens its elements and the actions-agent's read from :root.
+      // Both before the app mounts, like the shell's <head>.
+      var klarDs = document.createElement('link');
+      klarDs.rel = 'stylesheet';
+      klarDs.href = '/react-webcomponents/current/klar-ds/klar-ds.css';
+      document.head.appendChild(klarDs);
+      var claudeEmbed = document.createElement('script');
+      claudeEmbed.type = 'module';
+      claudeEmbed.src = '/claude/embed/embed.js';
+      document.head.appendChild(claudeEmbed);
+      }
     </script>
   </head>
   <body>

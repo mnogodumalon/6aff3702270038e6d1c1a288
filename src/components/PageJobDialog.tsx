@@ -6,7 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { startPageJob, notifyPageJobsChanged, type PageKind, type PageOp, type PageJobOutcome } from '@/lib/pageJobs';
+import { startPageJob, notifyDataChanged, notifyPageJobsChanged, type PageKind, type PageOp, type PageJobOutcome } from '@/lib/pageJobs';
 import { t } from '@/i18n';
 
 /**
@@ -90,6 +90,7 @@ export function PageJobDialog({ open, onOpenChange, kind, op, target, onDone, on
     }
     notifyPageJobsChanged();
     if (outcome.status === 'done') {
+      notifyDataChanged();
       onDone?.();
       toast.success(jobTitle, {
         description: t(op === 'delete' ? 'pj_done_delete' : 'pj_done'),

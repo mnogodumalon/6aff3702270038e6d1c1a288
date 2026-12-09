@@ -65,6 +65,8 @@ import { t, appLabel } from '@/i18n';
 import { undoToast } from '@/lib/polish';
 import { usePermissions } from '@/lib/permissions';
 import { toast } from 'sonner';
+import { syncDoorsAfterWrite } from '@/lib/publicDoors';
+import { displayNameOf } from '@/lib/journey/rules';
 
 // The overlay union — one branch per entity, `record` typed the way the data
 // flows: Enriched* where enrichment exists, the raw record type otherwise.
@@ -78,7 +80,8 @@ export type EntityCrudData = ReturnType<typeof useDashboardData>;
 
 export interface EntityCrudOptions {
   /** Per-type overlay footer — the record's next workflow step. */
-  footer?: (top: OverlayItem) => ReactNode | { label: ReactNode; onClick: () => void } | undefined;
+  /** The action may return a sentence — the reason the step was NOT taken; the overlay shows it under the button. */
+  footer?: (top: OverlayItem) => ReactNode | { label: ReactNode; onClick: () => void | string | Promise<void | string> } | undefined;
   placement?: 'side' | 'center';
   size?: 'sm' | 'md' | 'lg' | 'xl';
 }
@@ -142,9 +145,13 @@ export function useEntityCrud(data: EntityCrudData, options?: EntityCrudOptions)
         data.setHotels(list => list.map(r => (r.record_id === prev.record_id ? prev : r)));
         try { await LivingAppsService.updateHotel(prev.record_id, prev.fields); } catch { data.fetchAll(); }
       });
+      void syncDoorsAfterWrite('hotels', editing.record_id, fields as Record<string, unknown>);
     } else {
-      await LivingAppsService.createHotel(fields);
+      const made = await LivingAppsService.createHotel(fields);
       undoToast(`${appLabel('hotels')} — ${t('crud_created')}`);
+      // EF-51: a new parent record gets its pair of doors right away (the record's own link)
+      const madeId = (made as { id?: string; record_id?: string } | undefined)?.id ?? (made as { record_id?: string } | undefined)?.record_id;
+      if (madeId) void syncDoorsAfterWrite('hotels', madeId, fields as Record<string, unknown>).then(r => { if (!r.ok) toast.error(r.message ? `${t('door_failed')}: ${r.message}` : t('door_failed_later')); });
       data.fetchAll();
     }
   }
@@ -215,9 +222,13 @@ export function useEntityCrud(data: EntityCrudData, options?: EntityCrudOptions)
         data.setHotelpraeferenzen(list => list.map(r => (r.record_id === prev.record_id ? prev : r)));
         try { await LivingAppsService.updateHotelpraeferenzenEntry(prev.record_id, prev.fields); } catch { data.fetchAll(); }
       });
+      void syncDoorsAfterWrite('hotelpraeferenzen', editing.record_id, fields as Record<string, unknown>);
     } else {
-      await LivingAppsService.createHotelpraeferenzenEntry(fields);
+      const made = await LivingAppsService.createHotelpraeferenzenEntry(fields);
       undoToast(`${appLabel('hotelpraeferenzen')} — ${t('crud_created')}`);
+      // EF-51: a new parent record gets its pair of doors right away (the record's own link)
+      const madeId = (made as { id?: string; record_id?: string } | undefined)?.id ?? (made as { record_id?: string } | undefined)?.record_id;
+      if (madeId) void syncDoorsAfterWrite('hotelpraeferenzen', madeId, fields as Record<string, unknown>).then(r => { if (!r.ok) toast.error(r.message ? `${t('door_failed')}: ${r.message}` : t('door_failed_later')); });
       data.fetchAll();
     }
   }
@@ -249,7 +260,7 @@ export function useEntityCrud(data: EntityCrudData, options?: EntityCrudOptions)
         title={t('pick_title', { title: appLabel('hotelpraeferenzen') })}
         items={data.hotelpraeferenzen
           .filter(r => !extractRecordIds(r.fields.hotels_gemocht).includes(pickHotelsHotelpraeferenzenHotelsGemocht ?? ''))
-          .map(r => ({ id: r.record_id, label: String(r.fields.vorname ?? appLabel('hotelpraeferenzen')) }))}
+          .map(r => ({ id: r.record_id, label: String(displayNameOf('hotelpraeferenzen', r.fields as Record<string, unknown>) || appLabel('hotelpraeferenzen')) }))}
         onPick={linkHotelsHotelpraeferenzenHotelsGemocht}
       />
       <PickExistingDialog
@@ -258,7 +269,7 @@ export function useEntityCrud(data: EntityCrudData, options?: EntityCrudOptions)
         title={t('pick_title', { title: appLabel('hotelpraeferenzen') })}
         items={data.hotelpraeferenzen
           .filter(r => !extractRecordIds(r.fields.hotels_nicht_gemocht).includes(pickHotelsHotelpraeferenzenHotelsNichtGemocht ?? ''))
-          .map(r => ({ id: r.record_id, label: String(r.fields.vorname ?? appLabel('hotelpraeferenzen')) }))}
+          .map(r => ({ id: r.record_id, label: String(displayNameOf('hotelpraeferenzen', r.fields as Record<string, unknown>) || appLabel('hotelpraeferenzen')) }))}
         onPick={linkHotelsHotelpraeferenzenHotelsNichtGemocht}
       />
       <RecordOverlayHost
@@ -270,7 +281,7 @@ export function useEntityCrud(data: EntityCrudData, options?: EntityCrudOptions)
           if (top.type === 'hotels') {
             return (
               <>
-                <RecordHeader title={top.record.fields.hotel_name ?? appLabel('hotels')} subtitle={undefined} />
+                <RecordHeader title={displayNameOf('hotels', top.record.fields as Record<string, unknown>) || appLabel('hotels')} subtitle={undefined} />
                 <HotelsDetails
                   record={top.record}
                   hotelpraeferenzenHotelsGemochtList={data.hotelpraeferenzen}
@@ -288,7 +299,7 @@ export function useEntityCrud(data: EntityCrudData, options?: EntityCrudOptions)
           if (top.type === 'hotelpraeferenzen') {
             return (
               <>
-                <RecordHeader title={top.record.fields.vorname ?? appLabel('hotelpraeferenzen')} subtitle={undefined} />
+                <RecordHeader title={displayNameOf('hotelpraeferenzen', top.record.fields as Record<string, unknown>) || appLabel('hotelpraeferenzen')} subtitle={undefined} />
                 <HotelpraeferenzenDetails
                   record={top.record}
                   hotelsList={data.hotels}

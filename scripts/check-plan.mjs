@@ -46,7 +46,11 @@ const pages = Array.isArray(plan.public_pages) ? plan.public_pages : [];
 // ── Where does a flow slug live? App.tsx: <Route path="intents/<slug>" … <Intent<Component> …
 const appSrc = existsSync(APP) ? readFileSync(APP, 'utf8') : '';
 function fileForSlug(slug) {
-  const re = new RegExp(`<Route\\s+path=["']intents/${slug.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}["'][^>]*?<Intent([A-Za-z][A-Za-z0-9]*)\\b`, 's');
+  // wire-intent writes `<Route path="intents/<slug>" element={<Suspense fallback={<DashboardSkeleton />}><Intent… /></Suspense>} />`:
+  // the component sits behind another tag on the SAME line, so the search runs to the end of the
+  // line, not to the next `>` ([^>]*? stopped at `<Suspense …>` and called every wired flow "not
+  // built" — the binding check below never ran for a plan flow, 03.11.2026).
+  const re = new RegExp(`<Route\\s+path=["']intents/${slug.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}["'][^\\n]*?<Intent([A-Za-z][A-Za-z0-9]*)\\b`);
   const m = re.exec(appSrc);
   if (!m) return null;
   const file = `${INTENTS_DIR}/${m[1]}.tsx`;
@@ -150,6 +154,153 @@ for (const slug of builtSlugs) {
   if (!flows.some(f => f.slug === slug)) warnings.push(`flow '${slug}' was built but is not in the plan`);
 }
 
+// ── Every way a page WRITES a field (EF-33, Doodle 0.0.541) ─────────────────
+// A repair hid `auswahl` in a plan step's `values` after check-plan refused it as a visitor
+// field — the grant did not list it and the live POST got 400. What a page writes is: the
+// form's `fields` (useStepForm), a plan step's `values` and `link` (useJourneySubmit), and a
+// direct createPublicRecord payload. Returns [{ entity|null, key, how, line }].
+function wkMatchClose(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '{' || ch === '(' || ch === '[') depth++;
+    else if (ch === '}' || ch === ')' || ch === ']') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+function wkEnclosingOpen(src, at) {
+  let depth = 0;
+  for (let i = at; i >= 0; i--) {
+    const ch = src[i];
+    if (ch === '}' || ch === ')' || ch === ']') depth++;
+    else if (ch === '{' || ch === '(' || ch === '[') { if (depth === 0) return ch === '{' ? i : -1; depth--; }
+  }
+  return -1;
+}
+function wkTopKeys(obj) {
+  const body = obj.slice(1, -1);
+  const parts = [];
+  let depth = 0, start = 0, quote = null;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) { if (ch === quote && body[i - 1] !== '\\') quote = null; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth--;
+    else if (ch === ',' && depth === 0) { parts.push(body.slice(start, i)); start = i + 1; }
+  }
+  parts.push(body.slice(start));
+  const keys = [];
+  for (const p of parts) {
+    const t = p.trim();
+    if (t.startsWith('...') || t.startsWith('[')) { keys.push('*'); continue; }   // a spread or a computed key: unknown
+    if (!t) continue;
+    const m = /^['"]?([A-Za-z_$][\w$]*)['"]?\s*(?::|$)/.exec(t);
+    if (m) keys.push(m[1]);
+  }
+  return keys;
+}
+// The keys of the object a `values:`/`link:` expression yields, read at `at` (just after the colon):
+// an object literal, an arrow returning one `() => ({…})`, an arrow or function with a BLOCK body
+// (`=> { …; return {…}; }` — the keys of its last top-level return), or the NAME of a helper
+// defined in the file (`values: answersFor(t)` / `values: answersFor`), followed to its body.
+// Anything the reader cannot follow is `['*']` — unknown, never "writes nothing" (EF-45, Doodle KB 6:
+// a page edit moved the values into a helper and the gate called a required field unwritten).
+function wkSkipArrowHead(src, at) {
+  // `(a, b): T => ` or `a => ` → index just after `=>`; -1 when no arrow starts here
+  let i = at;
+  while (i < src.length && /\s/.test(src[i])) i++;
+  if (src[i] === '(') {
+    const close = wkMatchClose(src, i);
+    if (close < 0) return -1;
+    i = close + 1;
+    while (i < src.length && /[\s\w.<>\[\],:|&'"]/.test(src[i]) && !(src[i] === '=' && src[i + 1] === '>')) i++;
+  } else {
+    const id = /^[A-Za-z_$][\w$]*/.exec(src.slice(i, i + 80));
+    if (!id) return -1;
+    i += id[0].length;
+    while (i < src.length && /\s/.test(src[i])) i++;
+  }
+  return src[i] === '=' && src[i + 1] === '>' ? i + 2 : -1;
+}
+function wkBlockReturnKeys(src, open) {
+  const close = wkMatchClose(src, open);
+  if (close < 0) return ['*'];
+  const body = src.slice(open + 1, close);
+  let keys = null;
+  for (const r of body.matchAll(/\breturn\s*\(?\s*\{/g)) {
+    const o = open + 1 + r.index + r[0].length - 1;
+    const c = wkMatchClose(src, o);
+    if (c < 0) continue;
+    keys = wkTopKeys(src.slice(o, c + 1));
+  }
+  return keys || ['*'];
+}
+function wkValueKeys(src, at, depth) {
+  if (depth > 3) return ['*'];
+  let i = at;
+  while (i < src.length && /\s/.test(src[i])) i++;
+  if (src[i] === '{') {                                      // an object literal
+    const c = wkMatchClose(src, i);
+    return c < 0 ? ['*'] : wkTopKeys(src.slice(i, c + 1));
+  }
+  if (src.startsWith('async', i) && /\s/.test(src[i + 5] || '')) i += 5;
+  const arrowBody = wkSkipArrowHead(src, i);
+  if (arrowBody >= 0) {                                      // an arrow: `=> ({…})` or `=> { … return {…} }`
+    let j = arrowBody;
+    while (j < src.length && /\s/.test(src[j])) j++;
+    if (src[j] === '(') { const c = wkMatchClose(src, j); if (c < 0) return ['*']; return wkValueKeys(src, j + 1, depth + 1); }
+    if (src[j] === '{') return wkBlockReturnKeys(src, j);
+    return wkValueKeys(src, j, depth + 1);                   // `=> helper(t)` / `=> helper`
+  }
+  if (src.startsWith('function', i)) {                       // function (…) { … return {…} }
+    const b = src.indexOf('{', i);
+    return b < 0 ? ['*'] : wkBlockReturnKeys(src, b);
+  }
+  const name = /^[A-Za-z_$][\w$]*/.exec(src.slice(i, i + 80));
+  if (!name) return ['*'];
+  // a helper defined in this file: const name = (…) => … | function name(…) { … }
+  const decl = new RegExp(`(?:\\b(?:const|let|var)\\s+${name[0]}\\s*(?::[^=]+)?=\\s*|\\bfunction\\s+${name[0]}\\s*\\()`).exec(src);
+  if (!decl) return ['*'];
+  if (decl[0].endsWith('(')) { const b = src.indexOf('{', decl.index + decl[0].length); return b < 0 ? ['*'] : wkBlockReturnKeys(src, b); }
+  return wkValueKeys(src, decl.index + decl[0].length, depth + 1);
+}
+function writtenKeys(src) {
+  const out = [];
+  const lineAt = (i) => src.slice(0, i).split('\n').length;
+  // a plan step: { key, entity: 'x', …, values: {…} | () => ({…}), link: {…} }
+  for (const m of src.matchAll(/\bentity\s*:\s*['"](\w+)['"]/g)) {
+    const open = wkEnclosingOpen(src, m.index - 1);
+    if (open < 0) continue;
+    const close = wkMatchClose(src, open);
+    if (close < 0) continue;
+    const obj = src.slice(open, close + 1);
+    for (const how of ['values', 'link']) {
+      const vm = new RegExp(`\\b${how}\\s*:\\s*`).exec(obj);
+      if (!vm) continue;
+      const at = open + vm.index + vm[0].length;
+      const keys = wkValueKeys(src, at, 0);
+      for (const key of keys) out.push({ entity: m[1], key, how, line: lineAt(at) });
+    }
+  }
+  // the form's fields: useStepForm('x', { fields: ['a', 'b'] })
+  for (const m of src.matchAll(/\buseStepForm\(\s*['"](\w+)['"]\s*,\s*\{/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = wkMatchClose(src, open);
+    if (close < 0) continue;
+    const fm = /\bfields\s*:\s*\[([^\]]*)\]/.exec(src.slice(open, close + 1));
+    if (!fm) { out.push({ entity: m[1], key: '*', how: 'form', line: lineAt(m.index) }); continue; }
+    for (const k of fm[1].matchAll(/['"](\w+)['"]/g)) out.push({ entity: m[1], key: k[1], how: 'form', line: lineAt(m.index) });
+  }
+  // a direct createPublicRecord(cfg, page, { … })
+  for (const m of src.matchAll(/\bcreatePublicRecord\(\s*[^,]+,\s*[^,]+,\s*\{/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = wkMatchClose(src, open);
+    if (close < 0) continue;
+    for (const key of wkTopKeys(src.slice(open, close + 1))) out.push({ entity: null, key, how: 'createPublicRecord', line: lineAt(m.index) });
+  }
+  return out;
+}
 // ── Public surface against the plan
 if (pages.length && existsSync(SURFACE)) {
   let surface = { pages: [] };
@@ -178,6 +329,24 @@ if (pages.length && existsSync(SURFACE)) {
       for (const k of have) {
         if (!(k in (c.fields || {}))) errors.push(`${file}: public page '${page.slug}' asks visitors for '${c.entity}.${k}' — not a visitor field in the plan (${Object.keys(c.fields || {}).join(', ')})`);
       }
+    }
+  }
+  // EF-33: what the page WRITES (form fields, plan step values/link, createPublicRecord) is
+  // what the plan orders — a refused field moved to `values` passed this check before
+  for (const page of pages) {
+    const sp = byslug.get(page.slug);
+    const compFile = sp && sp.component ? `${PUBLIC_DIR}/${sp.component}.tsx` : null;
+    if (!compFile || !existsSync(compFile)) continue;
+    const src = readFileSync(compFile, 'utf8');
+    const ordered = new Map((page.creates || []).map(c => [c.entity, new Set([...Object.keys(c.fields || {}), ...Object.keys(c.fixed || {})])]));
+    const all = new Set([...ordered.values()].flatMap(s => [...s]));
+    const seen = new Set();
+    for (const w of writtenKeys(src)) {
+      const allowed = w.entity ? ordered.get(w.entity) : all;
+      if (!allowed) { if (w.how !== 'form') errors.push(`${compFile}:${w.line}: public page '${page.slug}' writes '${w.entity}.${w.key}' (${w.how}) — the plan has no create of '${w.entity}' on this page`); continue; }
+      if (w.key === '*' || allowed.has(w.key) || seen.has(`${w.entity}.${w.key}`)) continue;
+      seen.add(`${w.entity}.${w.key}`);
+      errors.push(`${compFile}:${w.line}: public page '${page.slug}' writes '${w.entity ?? 'the record'}.${w.key}' through ${w.how} — not in the plan (${[...allowed].join(', ')}). Never move it to another write path: remove the write, or report the plan gap`);
     }
   }
   for (const sp of surface.pages || []) {

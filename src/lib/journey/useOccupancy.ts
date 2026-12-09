@@ -15,7 +15,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { rangeIsFree } from '@/components/blocks/AvailabilityRangePicker';
-import type { JourneyPort, JourneyRecord } from './port';
+import { isIncompleteList, type ReadPort, type JourneyRecord } from './port';
 import { occupancyFor, occupancyRuleOf, type OccupancyRange } from './occupancy';
 import type { EntityKey } from './rules';
 import { t } from '@/i18n';
@@ -31,18 +31,22 @@ export interface Occupancy {
   ruled: boolean;
   loading: boolean;
   error: string | null;
+  incomplete: boolean;
   reload(): Promise<void>;
+  // the stays as read (period, resource, status) — a period by the hour compares their moments
+  records: JourneyRecord[];
 }
 
 export function useOccupancy(
-  port: JourneyPort,
+  port: ReadPort,
   entity: EntityKey,
-  opts: { resource?: string | null } = {},
+  opts: { resource?: string | null; placesOf?: (resource: string | null) => number } = {},
 ): Occupancy {
   const rule = occupancyRuleOf(entity);
   const [records, setRecords] = useState<JourneyRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(Boolean(rule));
   const [error, setError] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const fieldsKey = rule ? [rule.from, rule.to, rule.resource, rule.statusField].filter(Boolean).join('|') : '';
 
   const load = useCallback(async () => {
@@ -52,11 +56,13 @@ export function useOccupancy(
     }
     setLoading(true);
     setError(null);
+    setIncomplete(false);
     try {
       const fields = [rule.from, rule.to, rule.resource, rule.statusField].filter((f): f is string => Boolean(f));
       setRecords(await port.list(entity, { fields }));
     } catch (e) {
       setError(e instanceof Error ? e.message : t('sel_search_failed'));
+      setIncomplete(isIncompleteList(e));   // F3: the stays could not be read whole — nothing may claim a period is free
     } finally {
       setLoading(false);
     }
@@ -66,17 +72,20 @@ export function useOccupancy(
   useEffect(() => { void load(); }, [load]);
 
   const resource = opts.resource ?? null;
-  const blocked = useMemo(() => occupancyFor(entity, records, { resource }), [entity, records, resource]);
+  // A4: places per period — how many stays the resource takes at once (absent: one)
+  const placesOf = opts.placesOf;
+  const places = placesOf ? placesOf(resource) : 1;
+  const blocked = useMemo(() => occupancyFor(entity, records, { resource, places }), [entity, records, resource, places]);
 
   const isFree = useCallback((from: string | null | undefined, to: string | null | undefined, res?: string | null): boolean => {
     if (!from || !to) return false;
     if (!rule) return true;
-    return rangeIsFree(from, to, occupancyFor(entity, records, { resource: res ?? null }));
+    return rangeIsFree(from, to, occupancyFor(entity, records, { resource: res ?? null, places: placesOf ? placesOf(res ?? null) : 1 }));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the rule is module data
-  }, [entity, records]);
+  }, [entity, records, placesOf]);
 
   const freeIn = useCallback((from: string | null | undefined, to: string | null | undefined) =>
     (r: JourneyRecord): boolean => (!from || !to ? true : isFree(from, to, r.id)), [isFree]);
 
-  return { blocked, isFree, freeIn, ruled: Boolean(rule), loading, error, reload: load };
+  return { blocked, isFree, freeIn, ruled: Boolean(rule), loading, error, incomplete, reload: load, records };
 }
